@@ -2641,6 +2641,41 @@ TEST_F(ChapterHtmlSlimParserTest, DeferredPrewarmDoesNotDelayBeginAndRestoresPar
   EXPECT_FALSE(parser.prewarmSectionAdvanceStep());
 }
 
+// A cached chapter copy of the right size in which one 512-byte sector holds other (binary) data,
+// as a write the card lost leaves it: the real expat parse breaks off and marks the markup
+// truncated, the only signal Section has to CRC-check the copy against the zip entry.
+TEST_F(ChapterHtmlSlimParserTest, StaleSectorInAChapterCopyMarksTheMarkupTruncated) {
+  std::string chapter = "<?xml version=\"1.0\"?><html><body>";
+  while (chapter.size() < 4096) chapter += "<p>Synthetic paragraph text.</p>";
+  chapter += "</body></html>";
+  parser.completePageFn = [](std::unique_ptr<Page>, uint16_t, uint16_t, uint32_t, uint32_t) {};
+
+  const auto parseToEnd = [this](const std::string& bytes) {
+    Storage.files[filepath] = bytes;
+    parser.malformedMarkupTruncated = false;
+    if (!parser.beginParse()) return false;
+    for (int steps = 0; steps < 1000; ++steps) {
+      const auto status = parser.parseStep();
+      if (status == ChapterHtmlSlimParser::ParseStatus::Error) break;
+      if (status == ChapterHtmlSlimParser::ParseStatus::Done) {
+        parser.abortParse();
+        return true;
+      }
+    }
+    parser.abortParse();
+    return false;
+  };
+
+  ASSERT_TRUE(parseToEnd(chapter));
+  EXPECT_FALSE(parser.wasMalformedMarkupTruncated());
+
+  std::string damaged = chapter;
+  for (size_t i = 1024; i < 1536; ++i) damaged[i] = static_cast<char>(i % 3 == 0 ? 0x00 : 0xC0 + i % 7);
+  ASSERT_EQ(damaged.size(), chapter.size());
+  ASSERT_TRUE(parseToEnd(damaged));
+  EXPECT_TRUE(parser.wasMalformedMarkupTruncated());
+}
+
 TEST_F(ChapterHtmlSlimParserTest, SourceOffsetsIncludeHiddenBodyTextAndRestartAtBody) {
   parser.visibleTextOffset = 123;
   const XML_Char* empty[] = {nullptr};
