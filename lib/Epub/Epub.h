@@ -210,6 +210,10 @@ class Epub {
   // Transient image source, PSRAM only; an empty result uses the SD fallback.
   HeapByteBuffer readItemToPsram(const std::string& itemHref, size_t& size) const;
   bool getItemSize(const std::string& itemHref, size_t* size) const;
+  // Zip central-directory CRC-32 and uncompressed size of an item, for checking an
+  // extracted copy. False when unknown, including encrypted items (their zip CRC
+  // covers ciphertext, not the bytes readItemContentsToStream produces).
+  bool getItemZipEntryInfo(const std::string& itemHref, uint32_t* crc32, size_t* size) const;
   bool getOptimizerImageDimensions(const std::string& itemHref, uint16_t& width, uint16_t& height) const;
   // Seeds the normal local cache from an exact optimizer sidecar, or streams a
   // bounded nearest-neighbour resize into that cache when the device differs.

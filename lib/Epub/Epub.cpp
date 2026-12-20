@@ -1795,6 +1795,13 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
   return ZipFile(filepath, &zipDirectoryCache).getInflatedFileSize(path.c_str(), size);
 }
 
+bool Epub::getItemZipEntryInfo(const std::string& itemHref, uint32_t* crc32, size_t* size) const {
+  if (itemHref.empty()) return false;
+  const std::string path = FsHelpers::normalisePath(itemHref);
+  if (decryptor && decryptor->isEncrypted(path)) return false;
+  return ZipFile(filepath, &zipDirectoryCache).getEntryCrcAndSize(path.c_str(), crc32, size);
+}
+
 namespace {
 constexpr char kOptimizerIndexPath[] = "META-INF/crossink/optimizer-images-v1.idx";
 using OptimizerFormat::IndexScratch;
