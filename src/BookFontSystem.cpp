@@ -26,9 +26,9 @@ class Crc32Sink final : public Print {
 
 // An extracted publisher font from an earlier session is reused (not truncated and written
 // again) when it has the expected size and the CRC-32 of the font bytes: the zip entry's CRC
-// for a plain font, else the CRC of the bytes readFontContentsToStream produces (an Adobe-
-// obfuscated font differs from its zip entry). Checked once per session, as loadFace runs once
-// per face. One transient 1 KB buffer.
+// in a book without META-INF/encryption.xml, else the CRC of the bytes readFontContentsToStream
+// produces (an Adobe-obfuscated font differs from its zip entry). Checked once per session, as
+// loadFace runs once per face. One transient 1 KB buffer.
 bool cachedFontMatches(const Epub& book, const std::string& href, const std::string& path, const size_t size) {
   HalFile file;
   if (!Storage.openFileForRead("BKF", path, file)) return false;
@@ -44,9 +44,16 @@ bool cachedFontMatches(const Epub& book, const std::string& href, const std::str
   file.close();
   buffer.reset();
   if (!read || fileBytes != size) return false;
+  // The zip CRC is the CRC of the stored bytes. That is the font only when the book has no
+  // META-INF/encryption.xml: with one, the font may be Adobe-obfuscated, and a cached copy of the
+  // still-obfuscated bytes (as builds before obfuscation support wrote) would match the zip CRC.
+  size_t manifestSize = 0;
+  const bool mayBeObfuscated = book.getItemSize("META-INF/encryption.xml", &manifestSize);
   uint32_t entryCrc = 0;
   size_t entrySize = 0;
-  if (book.getItemZipEntryInfo(href, &entryCrc, &entrySize) && entrySize == size && entryCrc == fileCrc) return true;
+  if (!mayBeObfuscated && book.getItemZipEntryInfo(href, &entryCrc, &entrySize)) {
+    return entrySize == size && entryCrc == fileCrc;
+  }
   Crc32Sink expected;
   return book.readFontContentsToStream(href, expected, bufferSize) && expected.bytes == size &&
          expected.crc == fileCrc;
