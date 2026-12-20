@@ -8,6 +8,9 @@ namespace bookfusion {
 namespace hl {
 namespace {
 
+// The format in the field. A change of layout needs a new version AND a reader that converts version 1
+// files: firmware that only knows the new version would find every book's map "unsupported" (kept, but not
+// synced). An older firmware meeting a newer file leaves it alone (MapDecode::Unsupported).
 constexpr char kMagic[4] = {'B', 'F', 'H', '1'};
 constexpr uint8_t kVersion = 1;
 constexpr uint8_t kHasNote = 1u << 0;
@@ -204,7 +207,7 @@ bool Map::encode(std::string& out) const {
   return true;
 }
 
-bool Map::decode(const uint8_t* data, const size_t size) {
+MapDecode Map::read(const uint8_t* data, const size_t size) {
   clear();
   In in(data, size);
   char magic[4];
@@ -212,12 +215,14 @@ bool Map::decode(const uint8_t* data, const size_t size) {
   uint16_t reserved = 0;
   uint32_t count = 0;
   uint64_t account = 0;
-  if (!in.bytes(magic, 4) || memcmp(magic, kMagic, 4) != 0 || !in.get(version) || version != kVersion ||
-      !in.get(placer) || !in.get(reserved) || !in.get(count) || count > kMaxRemote + 2 * 256 || !in.get(account) ||
+  if (!in.bytes(magic, 4) || memcmp(magic, kMagic, 3) != 0 || !in.get(version)) return MapDecode::Corrupt;
+  // A map file, but not this layout: written by another firmware version.
+  if (magic[3] != kMagic[3] || version != kVersion) return MapDecode::Unsupported;
+  if (!in.get(placer) || !in.get(reserved) || !in.get(count) || count > kMaxRemote + 2 * 256 || !in.get(account) ||
       !in.get(header.bookId) || !in.get(header.editionFp) || !in.get(header.listGen) || !in.get(header.generation) ||
       !in.get(header.flags) || !in.get(header.suspiciousStreak) || !in.get(header.suspiciousMissing)) {
     clear();
-    return false;
+    return MapDecode::Corrupt;
   }
   header.accountId = static_cast<int64_t>(account);
   header.pushFailures = static_cast<uint8_t>(reserved > UINT8_MAX ? UINT8_MAX : reserved);
@@ -228,9 +233,13 @@ bool Map::decode(const uint8_t* data, const size_t size) {
     if (!in.get(e.localFp) || !in.get(e.remoteId) || !in.get(e.bfStart) || !in.get(e.bfEnd) || !in.get(e.baseNote) ||
         !in.get(e.baseColour) || !in.get(e.localColour) || !in.get(e.remoteUpdatedAt) || !in.get(e.addedAt) ||
         !in.get(e.chapter) || !in.get(e.flags) || !in.get(state) || !in.get(reason) || !in.get(e.missCount) ||
-        !in.get(e.placerVersion) || !in.get(mask) || state > static_cast<uint8_t>(PairState::Alias)) {
+        !in.get(e.placerVersion) || !in.get(mask)) {
       clear();
-      return false;
+      return MapDecode::Corrupt;
+    }
+    if (state > static_cast<uint8_t>(PairState::Alias)) {
+      clear();  // the list of states is append-only: a later firmware wrote this one
+      return MapDecode::Unsupported;
     }
     e.state = static_cast<PairState>(state);
     e.reason = static_cast<Reason>(reason);
@@ -238,12 +247,12 @@ bool Map::decode(const uint8_t* data, const size_t size) {
       EntryText t;
       if ((mask & kHasNote) && !in.getString(t.note, kMaxTextBytes)) {
         clear();
-        return false;
+        return MapDecode::Corrupt;
       }
       if ((mask & kHasPayload) && (!in.getString(t.quote, kMaxTextBytes) || !in.getString(t.prefix, kContextBytes) ||
                                    !in.getString(t.suffix, kContextBytes) || !in.getString(t.title, 255))) {
         clear();
-        return false;
+        return MapDecode::Corrupt;
       }
       texts.push_back(std::move(t));
       e.text = static_cast<int32_t>(texts.size() - 1);
@@ -252,9 +261,32 @@ bool Map::decode(const uint8_t* data, const size_t size) {
   }
   if (!in.atEnd()) {
     clear();
-    return false;
+    return MapDecode::Corrupt;
   }
-  return true;
+  return MapDecode::Ok;
+}
+
+MapOpen mapOpenPolicy(const MapFile file, const MapHeader& header, const int64_t accountId, const uint64_t bookId) {
+  switch (file) {
+    case MapFile::Loaded:
+      if (header.bookId != bookId) return MapOpen::SetAside;  // another book's state under this name
+      return header.accountId == accountId ? MapOpen::Use : MapOpen::StartOver;
+    case MapFile::Missing:
+      return MapOpen::StartOver;
+    case MapFile::Damaged:
+      return MapOpen::SetAside;
+    case MapFile::Unavailable:
+    case MapFile::Unsupported:
+      break;
+  }
+  return MapOpen::Refuse;
+}
+
+bool mapStillCurrent(const MapFile before, const uint32_t generationBefore, const int64_t accountBefore,
+                     const MapFile now, const MapHeader& nowHeader) {
+  if (before == MapFile::Missing) return now == MapFile::Missing;
+  if (before != MapFile::Loaded || now != MapFile::Loaded) return false;
+  return nowHeader.generation == generationBefore && nowHeader.accountId == accountBefore;
 }
 
 NoteAccess noteAccess(const Map& map, const MapEntry& entry, const size_t maxEditBytes) {
@@ -264,7 +296,8 @@ NoteAccess noteAccess(const Map& map, const MapEntry& entry, const size_t maxEdi
       entry.state == PairState::Paired || entry.state == PairState::Creating || entry.state == PairState::LocalOnly;
   const std::string& note = map.noteOf(entry);
   access.editable = synced && !entry.has(kFlagNoteReadOnly) && !entry.has(kFlagLocalDeleted) &&
-                    !entry.has(kFlagNoteConflict) && note.find('\n') == std::string::npos && note.size() <= maxEditBytes;
+                    !entry.has(kFlagNoteConflict) && note.find('\n') == std::string::npos &&
+                    note.size() <= maxEditBytes;
   return access;
 }
 

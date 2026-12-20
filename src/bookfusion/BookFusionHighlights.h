@@ -12,6 +12,9 @@
 //
 // State (not wiped on sign-out, M9): /.crosspoint/bookfusion-hl/b<bookId>.map (atomic, SyncFiles),
 // b<bookId>.rm (deletion evidence), b<bookId>.lst (search reply), pending.bin (books with push work).
+// A map that cannot be read is never replaced by an empty one: a damaged file is kept aside as
+// b<bookId>.map.bad (.bad1 ...), one written by a later firmware stays in place and the book's highlights
+// wait.
 
 #include "BookFusionConfig.h"
 

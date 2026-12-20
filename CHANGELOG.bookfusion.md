@@ -110,6 +110,17 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- Notes and highlight state of a book are no longer replaced by an empty file when the book's highlight file
+  (`/.crosspoint/bookfusion-hl/b<book id>.map`) cannot be read. Notes typed on the device that were not sent yet,
+  and deletions not sent yet, exist only in that file. What happens now:
+  - A damaged file is kept on the SD card as `b<book id>.map.bad` (then `.bad1` to `.bad3`) and sync goes on with
+    a new file; highlights and notes on BookFusion are paired again at the next sync. `sync.log` shows
+    `hl:map_set_aside`.
+  - A file that could not be read just now (not enough memory, a read error) is left alone and tried again at the
+    next sync. Nothing is sent or changed for that book meanwhile (`hl:skip:map_unreadable` in `sync.log`).
+  - A file written by a newer firmware version (after going back to an older one) is left exactly as it is. The
+    book's highlights and notes wait, and its notes are not shown for editing, until a firmware that can read the
+    file is installed again. Before, every such book would have started over with an empty file.
 - A highlight deleted on the device no longer comes back after one bad reply from BookFusion. If the deletion had
   not been sent yet and BookFusion answered once with an empty or outdated list, the device forgot the deletion and
   the next sync brought the highlight back. The deletion now waits; it is only given up after two complete lists in

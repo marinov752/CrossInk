@@ -31,6 +31,10 @@ struct MapHeader {
   uint8_t pushFailures = 0;  // consecutive automatic deliveries whose search or ops failed (backoff)
 };
 
+// Result of reading a map from bytes. Unsupported: not damage, but a layout this firmware does not know (a
+// format version or a pair state written by a later firmware). Such a file is left exactly as it is.
+enum class MapDecode : uint8_t { Ok, Corrupt, Unsupported };
+
 class Map {
  public:
   MapHeader header;
@@ -54,7 +58,9 @@ class Map {
   void compact();
 
   bool encode(std::string& out) const;
-  bool decode(const uint8_t* data, size_t size);
+  // Empty unless Ok.
+  MapDecode read(const uint8_t* data, size_t size);
+  bool decode(const uint8_t* data, size_t size) { return read(data, size) == MapDecode::Ok; }
 
   // Counts for status and pending work.
   bool hasPushWork() const;
@@ -75,6 +81,32 @@ NoteAccess noteAccess(const Map& map, const MapEntry& entry, size_t maxEditBytes
 // A note edited on the device. A clipping BookFusion did not take, or a note it refused, is tried again with
 // it (R3). False (nothing changed) for a note in conflict: it is settled on BookFusion.
 bool editLocalNote(Map& map, MapEntry& entry, const std::string& note);
+
+// ---- the map as a file ---------------------------------------------------------------------------------------
+// Notes typed on the device, pending deletions and the pairs exist only in the map file, so a map that cannot
+// be read is never replaced by an empty one. The firmware reports what its read found (MapFile) and these rules
+// say what it may do.
+enum class MapFile : uint8_t {
+  Loaded,       // read and parsed
+  Missing,      // no file, no backup, no temp file
+  Unavailable,  // could not be read now (no memory, a read error): the file may be fine
+  Damaged,      // the file and its backup fail their checksum, or the content does not parse
+  Unsupported,  // MapDecode::Unsupported
+};
+enum class MapOpen : uint8_t {
+  Use,        // this account's map of this book
+  StartOver,  // no file, or the map of another account: begin with an empty map (it may be saved)
+  SetAside,   // damaged: move the file out of the way under another name first, then stop; never overwrite it
+  Refuse,     // leave everything as it is: nothing is read from it, nothing is written
+};
+MapOpen mapOpenPolicy(MapFile file, const MapHeader& header, int64_t accountId, uint64_t bookId);
+// The caller holds a map it may change and save.
+inline bool mapWritable(const MapOpen open) { return open == MapOpen::Use || open == MapOpen::StartOver; }
+// M3: a reconcile that started from (`before`, generation, account) may save its result when the read just
+// before the save (`now`, `nowHeader`) finds the same file: still missing, or loaded with the same
+// generation and account. A read that fails now is not "unchanged".
+bool mapStillCurrent(MapFile before, uint32_t generationBefore, int64_t accountBefore, MapFile now,
+                     const MapHeader& nowHeader);
 
 // One record of b<bookId>.rm (removal evidence), 16 bytes.
 struct Evidence {

@@ -43,6 +43,9 @@ constexpr size_t kMaxPendingBooks = 64;
 constexpr size_t kMaxEvidenceBytes = 16 * 1024;
 constexpr size_t kEvidenceBytes = 16;
 constexpr char kJobName[] = "highlights";
+constexpr int kMaxAsideCopies = 4;  // b<id>.map.bad, .bad1 ... .bad3: copies of a damaged map kept per book
+
+void logLine(uint64_t bookId, int http, const char* decision);
 
 uint32_t nowEpoch() {
   const int64_t now = trustedtime::trustedNow();
@@ -51,22 +54,64 @@ uint32_t nowEpoch() {
 
 // ---- state files ----------------------------------------------------------------------------------
 
-enum class MapLoad : uint8_t { Loaded, Missing, Failed };
-
-MapLoad loadMap(const uint64_t bookId, hl::Map& map) {
+// Reads b<bookId>.map. `map` is empty unless Loaded. The result tells a file that is not there from one that
+// could not be read now (Unavailable: the file may be fine), one that is damaged and one a later firmware
+// wrote (hl::MapFile); only the first may be replaced by a new map.
+hl::MapFile loadMap(const uint64_t bookId, hl::Map& map) {
   map.clear();
   const std::string path = io::statePath(bookId, "map");
   SyncFiles::Reader reader(path.c_str());
   bool missing = false;
-  if (reader.open(&missing) == SyncFiles::Reader::Source::None) return missing ? MapLoad::Missing : MapLoad::Failed;
-  uint32_t length = 0;
-  if (!reader.pod(length) || length == 0 || length > kMaxMapBytes) return MapLoad::Failed;
-  auto blob = makeUniqueNoThrow<uint8_t[]>(length);
-  if (!blob || !reader.read(blob.get(), length) || !map.decode(blob.get(), length)) {
-    map.clear();
-    return MapLoad::Failed;
+  if (reader.open(&missing) == SyncFiles::Reader::Source::None) {
+    return missing ? hl::MapFile::Missing : hl::MapFile::Damaged;
   }
-  return MapLoad::Loaded;
+  uint32_t length = 0;
+  if (!reader.pod(length) || length == 0 || length > kMaxMapBytes) return hl::MapFile::Damaged;
+  // From here the checksum of the file held: a failure to bring it into memory says nothing about the file.
+  auto blob = makeUniqueNoThrow<uint8_t[]>(length);
+  if (!blob || !reader.read(blob.get(), length)) return hl::MapFile::Unavailable;
+  switch (map.read(blob.get(), length)) {
+    case hl::MapDecode::Ok:
+      return hl::MapFile::Loaded;
+    case hl::MapDecode::Unsupported:
+      return hl::MapFile::Unsupported;
+    case hl::MapDecode::Corrupt:
+      break;
+  }
+  map.clear();
+  return hl::MapFile::Damaged;
+}
+
+// Moves a damaged map, with its backup and temp file, out of the way under the first free ".bad" name, so no
+// later save rotates it out (SyncFiles keeps one backup: the second save would delete it). The bytes stay on
+// the SD card for recovery. True when no file of the map is left in place.
+bool setMapAside(const uint64_t bookId) {
+  const std::string path = io::statePath(bookId, "map");
+  static const char* const kParts[] = {"", ".bak", ".tmp"};
+  char suffix[8] = {};
+  bool found = false;
+  for (int n = 0; n < kMaxAsideCopies && !found; ++n) {
+    if (n == 0) {
+      snprintf(suffix, sizeof(suffix), ".bad");
+    } else {
+      snprintf(suffix, sizeof(suffix), ".bad%d", n);
+    }
+    found = true;
+    for (const char* part : kParts) found = found && !Storage.exists((path + part + suffix).c_str());
+  }
+  if (!found) {
+    LOG_ERR(TAG, "Damaged highlight map of book %" PRIu64 " stays in place: no free name", bookId);
+    return false;
+  }
+  bool ok = true;
+  for (const char* part : kParts) {
+    const std::string from = path + part;
+    if (!Storage.exists(from.c_str())) continue;
+    ok = Storage.rename(from.c_str(), (from + suffix).c_str()) && ok;
+  }
+  LOG_ERR(TAG, "Damaged highlight map of book %" PRIu64 " %s as b%" PRIu64 ".map%s", bookId,
+          ok ? "kept aside" : "NOT fully moved aside", bookId, suffix);
+  return ok;
 }
 
 bool saveMap(const uint64_t bookId, const hl::Map& map) {
@@ -81,22 +126,54 @@ bool saveMap(const uint64_t bookId, const hl::Map& map) {
   return ok;
 }
 
-// The map of `bookId` for the signed-in account. A map of another account (or an unreadable one) starts
-// over: without pairs nothing can be deleted, and imports and natives are re-paired by key and anchors.
-// Returns the generation of the file as read (0 when none was read), the baseline of the M3 check.
-uint32_t openMap(const uint64_t bookId, hl::Map& map) {
-  const MapLoad load = loadMap(bookId, map);
-  const uint32_t diskGeneration = load == MapLoad::Loaded ? map.header.generation : 0;
+// What the file was when a map was opened: the baseline of the M3 check in commit().
+struct MapOrigin {
+  hl::MapFile file = hl::MapFile::Unavailable;
+  uint32_t generation = 0;
+  int64_t accountId = 0;
+};
+
+// The map of `bookId` for the signed-in account. True: `map` may be used and saved. A new map is begun only
+// when there is no file, or the file is another account's (without pairs nothing can be deleted, and imports
+// and natives are re-paired by key and anchors). False: the map cannot be read; the caller reads nothing from
+// it and writes nothing (notes typed on the device, pending deletions and the pairs exist only in this file,
+// and an empty map saved over it would lose them). A damaged file is moved aside as b<id>.map.bad first, so
+// the NEXT open finds no file and starts over while the bytes stay on the card; a file that could not be read
+// just now, or one a later firmware wrote, is left exactly where it is.
+bool openMap(const uint64_t bookId, hl::Map& map, MapOrigin* origin = nullptr) {
   const int64_t account = BOOKFUSION_STORE.getAccountId();
-  if (load == MapLoad::Loaded && map.header.accountId == account && map.header.bookId == bookId) {
-    return diskGeneration;
+  hl::MapFile file = loadMap(bookId, map);
+  hl::MapOpen open = hl::mapOpenPolicy(file, map.header, account, bookId);
+  if (open == hl::MapOpen::SetAside) {
+    // Read once more before the file is renamed: a single bad read is not damage.
+    file = loadMap(bookId, map);
+    open = hl::mapOpenPolicy(file, map.header, account, bookId);
+    if (open == hl::MapOpen::SetAside) {
+      logLine(bookId, 0, setMapAside(bookId) ? "hl:map_set_aside" : "hl:map_set_aside_failed");
+      open = hl::MapOpen::Refuse;
+    }
   }
-  if (load != MapLoad::Missing)
-    LOG_INF(TAG, "Highlight map of book %" PRIu64 " starts over (%d)", bookId, static_cast<int>(load));
+  if (origin) {
+    origin->file = file;
+    origin->generation = file == hl::MapFile::Loaded ? map.header.generation : 0;
+    origin->accountId = file == hl::MapFile::Loaded ? map.header.accountId : 0;
+  }
+  switch (open) {
+    case hl::MapOpen::Use:
+      return true;
+    case hl::MapOpen::StartOver:
+      if (file != hl::MapFile::Missing) LOG_INF(TAG, "Highlight map of book %" PRIu64 " starts over", bookId);
+      map.clear();
+      map.header.accountId = account;
+      map.header.bookId = bookId;
+      return true;
+    case hl::MapOpen::SetAside:
+    case hl::MapOpen::Refuse:
+      break;
+  }
+  LOG_ERR(TAG, "Highlight map of book %" PRIu64 " not readable (%d): left as it is", bookId, static_cast<int>(file));
   map.clear();
-  map.header.accountId = account;
-  map.header.bookId = bookId;
-  return diskGeneration;
+  return false;
 }
 
 void readPending(std::vector<uint64_t>& out) {
@@ -323,7 +400,7 @@ struct Session {
   bool parsing = false;  // the list is still being read (a slice per reader loop)
   bool listComplete = false;
   long totalCount = -1;
-  uint32_t generation = 0;
+  MapOrigin origin;
   size_t evidenceBytes = 0;
   char scope[17] = {};
   hl::Map map;
@@ -395,7 +472,10 @@ std::unique_ptr<Session> prepare(const Epub& epub, OpenBook& book, ClippingStore
     why = "scope";
     return nullptr;
   }
-  s.generation = openMap(book.bookId, s.map);
+  if (!openMap(book.bookId, s.map, &s.origin)) {
+    why = "map_unreadable";
+    return nullptr;
+  }
   s.locals.reserve(store.clippingCount());
   SnapshotContext snapshot{&s.locals, s.scope};
   if (!store.bookFusionVisit(addLocal, &snapshot)) {
@@ -462,10 +542,13 @@ bool commit(Session& s, const Epub& epub, ClippingStore& store, bool& storeChang
   storeChanged = false;
   {
     // M3: another writer (a push result or a local edit) changed the map since the snapshot: this
-    // result is dropped and the next sync redoes it from the new map.
+    // result is dropped and the next sync redoes it from the new map. A read that fails now is not
+    // "unchanged" either: the result is saved only over the very file it started from.
     hl::Map onDisk;
-    if (loadMap(s.bookId, onDisk) == MapLoad::Loaded && onDisk.header.generation != s.generation) {
-      logLine(s.bookId, 0, "hl:skip:map_changed");
+    const hl::MapFile now = loadMap(s.bookId, onDisk);
+    if (!hl::mapStillCurrent(s.origin.file, s.origin.generation, s.origin.accountId, now, onDisk.header)) {
+      const bool readable = now == hl::MapFile::Loaded || now == hl::MapFile::Missing;
+      logLine(s.bookId, 0, readable ? "hl:skip:map_changed" : "hl:skip:map_unreadable");
       return false;
     }
   }
@@ -622,8 +705,8 @@ std::unique_ptr<NetWork> buildReaderWork(const Epub& epub, OpenBook& book, Clipp
   entry.keepList = true;
   if (allowPush) {
     hl::Map map;
-    openMap(book.bookId, map);
-    if (map.hasPushWork() && hl::buildPush(map, book.bookId, entry.work) > 0) {
+    // An unreadable map sends nothing; the reconcile after the list reports it.
+    if (openMap(book.bookId, map) && map.hasPushWork() && hl::buildPush(map, book.bookId, entry.work) > 0) {
       // M2/S2: the Sending marks are on SD before any POST can land.
       entry.push = saveMap(book.bookId, map);
       if (!entry.push) entry.work = hl::BookPush();
@@ -653,7 +736,8 @@ size_t attachPending(NetJob& job, const bool manual) {
       continue;
     }
     hl::Map map;
-    openMap(id, map);
+    // Not readable: nothing is sent and nothing rewritten; the book stays listed.
+    if (!openMap(id, map)) continue;
     // CONC-10: a book whose deliveries keep failing waits for its next open or a manual sync.
     if (!manual && map.header.pushFailures >= kMaxAutoFailures) continue;
     NetBook& entry = work->books[work->count];
@@ -684,9 +768,13 @@ void applyNet(NetJob& job) {
   for (uint8_t i = 0; i < work.count && i < kMaxNetBooks; ++i) {
     NetBook& entry = work.books[i];
     const hl::PushCounts counts = hl::countPush(entry.work);
-    if (entry.push) {
-      hl::Map map;
-      openMap(entry.bookId, map);
+    hl::Map map;
+    // The results are applied only to a map that was read. With an unreadable one nothing is saved: creates
+    // that went out stay marked as "may have landed" in the file (saved before the job) and are adopted
+    // later; a PATCH or DELETE is decided again from the next list.
+    const bool readable = entry.push && openMap(entry.bookId, map);
+    if (entry.push && !readable) logLine(entry.bookId, entry.searchStatus, "hl:skip:map_unreadable");
+    if (readable) {
       // S4: a list the reader reconciles next (or a newer one from this job) is counted there, once.
       hl::applyPush(map, entry.work, !(entry.keepList && entry.listSaved));
       ++map.header.generation;  // a reconcile that began before this result must not overwrite it (M3)
@@ -944,7 +1032,8 @@ bool readClippingNote(const ClippingStore& store, const size_t index, ClippingNo
     writable = false;
   }
   hl::Map map;
-  hlsync::openMap(info.bookId, map);
+  // An unreadable map: its notes are not known, so none is shown and none can be typed over them.
+  if (!hlsync::openMap(info.bookId, map)) return true;
   if (map.header.flags & hl::kMapFlagEditionRefused) writable = false;
 
   const int found = map.findLocal(out.fp);
@@ -971,7 +1060,7 @@ bool saveClippingNote(const ClippingNote& target, const std::string& note) {
   if (!target.editable || target.bookId == 0 || target.fp == 0 || !hlsync::enabled()) return false;
   if (note.size() > kMaxEditableNoteBytes) return false;
   hl::Map map;
-  hlsync::openMap(target.bookId, map);
+  if (!hlsync::openMap(target.bookId, map)) return false;  // never a new map over one that cannot be read
   if (map.header.flags & hl::kMapFlagEditionRefused) return false;
   int index = map.findLocal(target.fp);
   if (index < 0) {

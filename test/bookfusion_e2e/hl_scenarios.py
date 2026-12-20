@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h11).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h13).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -879,5 +879,116 @@ def h12_note_editor(ctx):
     return res
 
 
+# ---- h13 -----------------------------------------------------------------------------------------------
+
+def h13_unreadable_map(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h13", "A highlight map that cannot be read is never replaced by an empty one: a damaged file is "
+                        "kept aside as b<id>.map.bad; one from a later firmware stays untouched and its unsent note "
+                        "is sent once the map is readable again")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    items0 = [remote_item(8301, 2, ch[2], span(ch[2], "Para 2.12: ", 3, 7)),
+              remote_item(8302, 3, ch[3], span(ch[3], "Para 3.10: ", 3, 7), note="note kept on BookFusion")]
+    offline = "typed offline, not sent yet"
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base_a = b.make_sd("h13a-import", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_a, routes(position, items0), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(len(clips(base_a)) == 2, "setup: 2 imports", str(len(clips(base_a))))
+
+    def seed(base):
+        """The map with a note typed on the device that no sync has sent; returns the map file path."""
+        m = bfhl.read_map(base, 101)
+        e = entry_for(m, 8301)
+        e["note"] = offline
+        m["generation"] += 1
+        bfhl.write_map(base, 101, m)  # also removes .bak and .tmp
+        return bfhl.map_path(base, 101)
+
+    def siblings(path):
+        folder = os.path.dirname(path)
+        return sorted(n for n in os.listdir(folder) if n.startswith("b101.map"))
+
+    # B: damaged (the checksum fails and there is no backup).
+    base_b = b.clone_sd(base_a, "h13b-damaged", open_book=True)
+    path = seed(base_b)
+    with open(path, "rb") as f:
+        damaged = bytearray(f.read())
+    damaged[-1] ^= 0xFF
+    with open(path, "wb") as f:
+        f.write(bytes(damaged))
+    b.wait_pull_rate_limit(base_b)
+    items, next_id = carried(base_a)
+    code, log, reqs, _ = b.run_sim(base_b, routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "damaged")
+    aside = path + ".bad"
+    kept = open(aside, "rb").read() if os.path.exists(aside) else None
+    res.ok(kept == bytes(damaged), "damaged: the unreadable file is kept, byte for byte, as b101.map.bad",
+           "files: %s" % siblings(path))
+    res.ok(kept is not None and offline.encode() in kept, "damaged: the kept file still holds the unsent note")
+    res.ok(any("hl:map_set_aside" in l for l in hl_lines(base_b)), "damaged: sync.log says hl:map_set_aside",
+           "; ".join(hl_lines(base_b)))
+    res.ok(not writes(hreqs(base_b)), "damaged: nothing written to BookFusion", str(hsummary(writes(hreqs(base_b)))))
+    res.ok(len(clips(base_b)) == 2 and len(bfhl.remote_items(base_b)) == 2,
+           "damaged: both clippings and both BookFusion highlights are still there",
+           "%d clippings, %d remote" % (len(clips(base_b)), len(bfhl.remote_items(base_b))))
+    m = bfhl.read_map(base_b, 101)
+    res.ok(m is not None and all((entry_for(m, i) or {}).get("state") == "Paired" for i in (8301, 8302)),
+           "damaged: sync goes on with a new map (the imports are paired again by their key)", bfhl.map_summary(m))
+
+    # C: written by a later firmware (valid checksum, format version 2).
+    base_c = b.clone_sd(base_a, "h13c-later-version", open_book=True)
+    path = seed(base_c)
+    with open(path, "rb") as f:
+        payload = bytearray(f.read()[:-4])
+    res.ok(payload[4:8] == b"BFH1" and payload[8] == 1, "setup: the map is format version 1", str(bytes(payload[4:9])))
+    payload[8] = 2
+    bfhl.write_syncfile(path, bytes(payload))
+    with open(path, "rb") as f:
+        later = f.read()
+    b.wait_pull_rate_limit(base_c)
+    items, next_id = carried(base_a)
+    code, log, reqs, _ = b.run_sim(base_c, routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_c, "later version")
+    with open(path, "rb") as f:
+        after = f.read()
+    res.ok(after == later and siblings(path) == ["b101.map"],
+           "later version: the map file is untouched (not rewritten, not renamed, no backup rotation)",
+           "same bytes: %s; files: %s" % (after == later, siblings(path)))
+    res.ok(any("hl:skip:map_unreadable" in l for l in hl_lines(base_c)),
+           "later version: sync.log says hl:skip:map_unreadable", "; ".join(hl_lines(base_c)))
+    res.ok(not writes(hreqs(base_c)), "later version: nothing written to BookFusion",
+           str(hsummary(writes(hreqs(base_c)))))
+    res.ok(len(clips(base_c)) == 2 and len(bfhl.remote_items(base_c)) == 2,
+           "later version: both clippings and both BookFusion highlights are still there",
+           "%d clippings, %d remote" % (len(clips(base_c)), len(bfhl.remote_items(base_c))))
+    res.ok(not bfhl.read_recovery(base_c), "later version: no clipping was removed (no recovery line)")
+
+    # D: the map is readable again (the firmware that knows it is back): the unsent note goes out.
+    base_d = b.clone_sd(base_c, "h13d-readable-again", open_book=True)
+    path = bfhl.map_path(base_d, 101)
+    with open(path, "rb") as f:
+        payload = bytearray(f.read()[:-4])
+    payload[8] = 1
+    bfhl.write_syncfile(path, bytes(payload))
+    b.wait_pull_rate_limit(base_d)
+    items, next_id = carried(base_c)
+    code, log, reqs, _ = b.run_sim(base_d, routes(position, items, next_id=next_id), ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_d, "readable again")
+    patches = [r for r in hreqs(base_d) if r["method"] == "PATCH"]
+    res.ok(len(patches) == 1 and patches[0]["path"] == "/api/user/highlights/8301" and
+           (patches[0]["json"] or {}).get("note") == offline,
+           "readable again: the note typed before is PATCHed to BookFusion (it was never lost)",
+           str(hsummary(patches)))
+    remote = next((i for i in bfhl.remote_items(base_d) if i["id"] == 8301), {})
+    res.ok(remote.get("note") == offline, "readable again: BookFusion has the note", repr(remote.get("note")))
+    no_text_leak(res, base_d, log, [offline, "note kept on BookFusion"])
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
-                h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor]
+                h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
+                h13_unreadable_map]
