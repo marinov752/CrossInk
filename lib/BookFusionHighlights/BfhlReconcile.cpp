@@ -465,6 +465,12 @@ void Reconciler::buildWork(const ChapterMap& chapters) {
     if (!p.tried || remoteDone_[r]) continue;
     const RemoteRec& remote = remotes[r];
     const int spine = remote.has(kRemoteHasChapter) ? chapters.spineForChapter(remote.chapter) : -1;
+    if (remote.has(kRemoteOversize)) {
+      // B-M7: its quote was not read (larger than the list buffer): nothing to place or import, so no
+      // chapter pass, and no say about the edition. It is kept as a highlight this book cannot show.
+      p.reason = Reason::Oversize;
+      continue;
+    }
     if (spine < 0) {
       p.reason = Reason::NoChapter;
       if (remote.has(kRemoteHasOffsets)) ++stats.failed;

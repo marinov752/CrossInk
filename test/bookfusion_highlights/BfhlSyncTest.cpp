@@ -1273,6 +1273,66 @@ TEST(BfhlSync, ADeliveryAnIncompleteListHeldBackCountsAsFailed) {
   EXPECT_EQ(deliveryOutcome(200, idle), DeliveryOutcome::Succeeded);
 }
 
+// B-M7: one highlight with a note too large for the list buffer no longer blocks the book: the others are
+// imported, a new clipping is created, a deletion goes out; the large one is kept as "cannot be shown here",
+// is not imported, not deleted, and not taken for a deletion on BookFusion.
+TEST(BfhlSync, OneOversizeHighlightDoesNotBlockTheBook) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 20, 25, "jumps", std::string(ListParser::kDefaultElementCap + 100, 'x'), ""});
+  w.server.push_back(RemoteH{3, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  EXPECT_EQ(w.last.imported, 2u);
+  EXPECT_EQ(w.last.unplaced, 1u);
+  EXPECT_FALSE(w.last.editionRefused);
+  ASSERT_EQ(w.local.size(), 2u);
+  const int big = w.map.findRemote(2);
+  ASSERT_GE(big, 0);
+  EXPECT_EQ(w.map.entries[static_cast<size_t>(big)].state, PairState::RemoteUnplaced);
+  EXPECT_EQ(w.map.entries[static_cast<size_t>(big)].reason, Reason::Oversize);
+  const int streams = w.source.streams;
+  w.reconcile();  // nothing to retry: no chapter pass for it
+  EXPECT_EQ(w.source.streams, streams);
+  EXPECT_EQ(w.last.imported, 0u);
+
+  w.addLocal("One cat", 0, 47, 54);                 // a create
+  w.removeLocal(w.localIndexOf("lazy dog"), true);  // a DELETE
+  w.reconcile(false);
+  const BookPush p = w.push();
+  EXPECT_TRUE(p.listComplete);
+  EXPECT_EQ(p.sent, 2u);
+  EXPECT_EQ(onServer(w, "One cat"), 1);
+  EXPECT_EQ(onServer(w, "lazy dog"), 0);
+  EXPECT_EQ(onServer(w, "jumps"), 1);
+  for (int i = 0; i < 3; ++i) w.reconcile();
+  EXPECT_EQ(onServer(w, "jumps"), 1);
+  EXPECT_EQ(w.local.size(), 2u);
+  EXPECT_GE(w.map.findRemote(2), 0);
+}
+
+// B-M7: a highlight imported while it was small stays paired when its note on BookFusion grows past the list
+// buffer: it is still "there", so it is neither removed here nor restored a second time.
+TEST(BfhlSync, APairedHighlightWhoseNoteGrewOversizeStaysPaired) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "short", ""});
+  w.server.push_back(RemoteH{2, 0, 20, 25, "jumps", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 2u);
+  w.find(1)->note = std::string(ListParser::kDefaultElementCap + 100, 'y');
+  for (int i = 0; i < 3; ++i) {
+    w.reconcile();
+    EXPECT_EQ(w.last.removed, 0u);
+    EXPECT_EQ(w.last.imported, 0u);
+    EXPECT_EQ(w.local.size(), 2u);
+  }
+  const MapEntry& e = w.entry(w.localIndexOf("quick brown"));
+  EXPECT_EQ(e.state, PairState::Paired);
+  EXPECT_EQ(e.missCount, 0u);
+  EXPECT_EQ(w.map.noteOf(e), "short");  // the long note could not be read: the old one stays, nothing is sent
+  EXPECT_EQ(w.push().sent, 0u);
+  EXPECT_EQ(w.find(1)->note.size(), ListParser::kDefaultElementCap + 100);
+}
+
 // A-M4: nothing is decided from a highlight being absent unless BookFusion's count header says the list is
 // whole: no header (or one that is not a number: -1) and a count that differs from the list, in either
 // direction, hold every create and every DELETE back.

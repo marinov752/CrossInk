@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h13).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h14).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -992,6 +992,51 @@ def h13_unreadable_map(ctx):
     return res
 
 
+# ---- h14 -----------------------------------------------------------------------------------------------
+
+def h14_oversize(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h14", "One BookFusion highlight with a note larger than the list buffer (24 KiB) no longer "
+                        "blocks the book: the others are imported, a new clipping is still created, the large one "
+                        "is remembered as not shown here and left alone on BookFusion")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    small = remote_item(9701, 2, ch[2], span(ch[2], "Para 2.15: ", 3, 7))
+    huge_note = " ".join("filler%04d" % i for i in range(3000))  # ~30 KB, invented
+    huge = remote_item(9702, 3, ch[3], span(ch[3], "Para 3.10: ", 3, 7), note=huge_note)
+    rng = span(ch[4], "Para 4.8: ", 4, 7)
+    clip = bfhl.native_clipping(4, ch[4].fw_text[rng[0]:rng[1]], TS + 30, rng[0], rng[1], "Chapter 4", 200)
+    fp = bfhl.local_fp(clip["timestamp"], 4, clip["text"])
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base = b.make_sd("h14-oversize", open_book=True)
+    bfhl.write_clippings(base, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+    code, log, reqs, _ = b.run_sim(base, routes(position, [small, huge]), ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base, "open + exit")
+    res.ok(len(json.dumps(huge)) > 24 * 1024, "setup: the element is larger than the 24 KiB element buffer",
+           str(len(json.dumps(huge))))
+    m = bfhl.read_map(base, 101)
+    e = entry_for(m, 9702)
+    res.ok(e is not None and e["state"] == "RemoteUnplaced" and e["reason"] == "Oversize",
+           "the large highlight is remembered as RemoteUnplaced/Oversize", bfhl.map_summary(m))
+    keys = [r["key"][-4:] for r in clips(base)]
+    res.ok("9701" in keys and "9702" not in keys and len(keys) == 2,
+           "the other highlight is imported, the large one is not", str(keys))
+    posts = creates(hreqs(base))
+    res.ok(len(posts) == 1 and posts[0]["status"] == 201,
+           "the new clipping is created on BookFusion (the list counts as complete)", str(hsummary(posts)))
+    e = entry_for(m, fp=fp)
+    res.ok(e is not None and e["state"] == "Paired", "its pair is in the map", str(e and e["state"]))
+    remote = {i["id"]: i for i in bfhl.remote_items(base)}
+    res.ok(9702 in remote and remote[9702].get("note") == huge_note and
+           not [r for r in hreqs(base) if r["method"] in ("PATCH", "DELETE")],
+           "the large highlight and its note are untouched on BookFusion (no PATCH, no DELETE)",
+           str(hsummary(writes(hreqs(base)))))
+    res.ok(not any(" partial" in l for l in hl_lines(base)), "no list is logged as partial",
+           "; ".join(l for l in hl_lines(base) if "partial" in l))
+    no_text_leak(res, base, log, [huge_note[:40], clip["text"]])
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
                 h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
-                h13_unreadable_map]
+                h13_unreadable_map, h14_oversize]

@@ -136,6 +136,10 @@ inline constexpr uint8_t kRemotePdf = 1u << 1;         // start_x...: a PDF high
 inline constexpr uint8_t kRemoteNoteLong = 1u << 2;    // note longer than kMaxTextBytes
 inline constexpr uint8_t kRemoteQuoteLong = 1u << 3;   // quote longer than kMaxTextBytes
 inline constexpr uint8_t kRemoteHasChapter = 1u << 4;  // chapter_index is an integer
+// The element was larger than the list parser's element buffer (a very long note or quote): only its id,
+// chapter, offsets, colour, times and note hash were read. It has no quote (quoteCps == 0) and its texts
+// cannot be read back, so it is never imported; it still counts as present on BookFusion.
+inline constexpr uint8_t kRemoteOversize = 1u << 5;
 
 struct RemoteRec {
   uint64_t quoteHash = 0;   // normalized quote (BfhlText)
