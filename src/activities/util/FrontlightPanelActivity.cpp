@@ -16,6 +16,11 @@
 #include "activities/RenderLock.h"
 #include "activities/home/BookActions.h"
 #include "activities/settings/SettingsActivity.h"
+#if CROSSINK_BOOKFUSION
+#include <BookFusionStore.h>
+
+#include <span>
+#endif
 #include "components/DrawerHandle.h"
 #include "components/HeaderDate.h"
 #include "components/ReaderBookSummary.h"
@@ -243,8 +248,17 @@ void FrontlightPanelActivity::openGlobalSettings() {
 }
 
 void FrontlightPanelActivity::openSyncDialog() {
+#if CROSSINK_BOOKFUSION
+  // "BookFusion: sync now" is the fourth option while signed in. OPTIONS is a
+  // view, so the upstream lines below stay as they are.
+  static constexpr std::array<StrId, 4> ALL_OPTIONS = {StrId::STR_SYNC_BOOK, StrId::STR_NEARBY_POSITION_SYNC,
+                                                       StrId::STR_SEND_NEARBY_BOOK, StrId::STR_BOOKFUSION_SYNC_NOW};
+  const bool bookFusionOption = BOOKFUSION_STORE.isSignedIn();
+  const std::span<const StrId> OPTIONS(ALL_OPTIONS.data(), ALL_OPTIONS.size() - (bookFusionOption ? 0 : 1));
+#else
   static constexpr std::array<StrId, 3> OPTIONS = {StrId::STR_SYNC_BOOK, StrId::STR_NEARBY_POSITION_SYNC,
                                                    StrId::STR_SEND_NEARBY_BOOK};
+#endif
   drawerState.syncDialogOpen = true;
   const bool canSyncBookProgress = FsHelpers::hasEpubExtension(context.bookPath);
   const bool canSendBook = !context.bookPath.empty();
@@ -258,10 +272,19 @@ void FrontlightPanelActivity::openSyncDialog() {
                      if (index == 0) panelResult.action = FrontlightPanelAction::SyncProgress;
                      if (index == 1) panelResult.action = FrontlightPanelAction::NearbyPositionSync;
                      if (index == 2) panelResult.action = FrontlightPanelAction::SendNearbyBook;
+#if CROSSINK_BOOKFUSION
+                     if (index == 3) panelResult.action = FrontlightPanelAction::BookFusionSync;
+#endif
                      setResult(ActivityResult(std::move(panelResult)));
                      finish();
                    });
   optionPopup.setDisabledOptions({!canSyncBookProgress, !canSyncBookProgress, !canSendBook});
+#if CROSSINK_BOOKFUSION
+  // setDisabledOptions() ignores a list shorter than the options (all stay
+  // enabled), so with the BookFusion option the list needs four entries.
+  if (bookFusionOption)
+    optionPopup.setDisabledOptions({!canSyncBookProgress, !canSyncBookProgress, !canSendBook, false});
+#endif
   optionPopup.setCancelCallback([this] { closeSyncDialog(); });
   requestUpdate();
 }

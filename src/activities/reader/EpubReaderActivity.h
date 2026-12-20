@@ -43,6 +43,15 @@
 #if CROSSINK_APP_CAP_TOUCH
 #include "activities/reader/ReaderPinchGesture.h"
 #endif
+#include "bookfusion/BookFusionConfig.h"
+#if CROSSINK_BOOKFUSION
+namespace bookfusion {
+struct NetJob;
+struct NetItem;
+struct EncodedPosition;
+struct DecodedPosition;
+}  // namespace bookfusion
+#endif
 
 struct ToastRect {
   int x = 0;
@@ -207,6 +216,44 @@ class EpubReaderActivity final : public Activity {
   bool keptOfferShown = false;
   bool offerKeptPosition();
   void applyKeptPosition(const KeptPosition::Offer& offer);
+#if CROSSINK_BOOKFUSION
+  // BookFusion sync (src/bookfusion/BookFusionReaderHooks.cpp).
+  bool bookFusionLoop();
+  void bookFusionOnExit();
+  void bookFusionCancelNetwork();
+  bool bookFusionShortcut(CrossPointSettings::SHORT_PWRBTN action);
+  void bookFusionManualSync();
+  const char* bookFusionToastText() const;
+  void bookFusionToast(const char* text, bool sticky);
+  uint32_t bookFusionPageFirstSource(int page);
+  std::optional<uint16_t> bookFusionFindPage(uint32_t sourceOffset, uint32_t layoutOffset, bool& retry);
+  bool bookFusionAtBookStart() const;
+  bool bookFusionLocalLost(const char* localCfi);
+  bool bookFusionEncodeCurrent(bookfusion::EncodedPosition& out);
+  bool bookFusionCapture();
+  void bookFusionStartOpen();
+  bool bookFusionHandleJob(bookfusion::NetJob& job);
+  bool bookFusionHandleTitleLink(bookfusion::NetJob& job);
+  bool bookFusionDecidePull(const bookfusion::NetJob& job, const bookfusion::NetItem& item, bool manual);
+  bool bookFusionDecideRemote(const bookfusion::NetJob& job, const bookfusion::NetItem& item, bool manual,
+                              bool restore);
+  bool bookFusionRefuse(bool haveLocal, bool manual);
+  bool bookFusionPrompt(int percent, bool percentageFallback);
+  void bookFusionJumpTo(const bookfusion::DecodedPosition& target);
+  void bookFusionAfterJump();
+  void bookFusionEndJump(const char* landedLocalCfi);
+  bool bookFusionReland();
+  void bookFusionStartDeferredHighlights();
+  bool bookFusionHeapRestart();
+  // The heap restart's watch (bookFusionHeapRestart()) and the deferred highlights' wait. Main task.
+  struct BookFusionHeapWatch {
+    uint32_t armed = 0;                     // radio sessions this boot when the watch last looked (0: none)
+    uint32_t settled = 0;                   // ... when the layout last ran after a session (nothing to watch)
+    unsigned long checkAtMs = 0;            // the next look (0: now)
+    unsigned long splitSinceMs = 0;         // the heap has been split since (0: it is not)
+    unsigned long layoutPausedSinceMs = 0;  // the layout has waited for memory since (0: it does not)
+  } bookFusionHeapWatch;
+#endif
   unsigned long pageShownAtMs = 0UL;
   unsigned long lastRenderCompleteMs = 0UL;
 #if CROSSINK_SCALABLE_FONTS

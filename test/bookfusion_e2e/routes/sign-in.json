@@ -1,0 +1,69 @@
+{
+  "unmatched": "fail",
+  "routes": [
+    {
+      "id": "device",
+      "method": "POST",
+      "url": "https://www.bookfusion.com/api/user/auth/device",
+      "request_headers": {
+        "Accept": "application/json; api_version=10",
+        "Content-Type": "application/json"
+      },
+      "status": 200,
+      "body": {
+        "device_code": "e2e-device-code-0123456789",
+        "user_code": "WXYZ-2345",
+        "verification_uri": "https://www.bookfusion.com/device",
+        "verification_uri_complete": "https://www.bookfusion.com/device?user_code=WXYZ-2345",
+        "expires_in": 600,
+        "interval": 2
+      }
+    },
+    {
+      "id": "token",
+      "method": "POST",
+      "url": "https://www.bookfusion.com/api/user/auth/token",
+      "request_headers": {
+        "Accept": "application/json; api_version=10",
+        "Content-Type": "application/json"
+      },
+      "responses": [
+        {
+          "status": 400,
+          "body": {
+            "error": "authorization_pending"
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": "slow_down"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "access_token": "test-token",
+            "token_type": "Bearer"
+          }
+        }
+      ]
+    },
+    {
+      "id": "profile",
+      "method": "GET",
+      "url": "https://www.bookfusion.com/api/user/profile",
+      "request_headers": {
+        "Accept": "application/json; api_version=10",
+        "Authorization": "Bearer test-token"
+      },
+      "status": 200,
+      "body": {
+        "id": 4242,
+        "username": "e2e-reader",
+        "full_name": "Private Name",
+        "email": "private@example.invalid"
+      }
+    }
+  ]
+}

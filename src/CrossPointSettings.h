@@ -296,6 +296,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     SELECT_CHAPTER = 38,
     ROTATE_FLIP = 39,
     TOGGLE_PAGE_TURN_GESTURES = 40,
+    // CrossInk BookFusion sync. Defined on every build because the value is
+    // persisted; offered (and acted on) only when CROSSINK_BOOKFUSION is set,
+    // otherwise it behaves as IGNORE.
+    // Merge rule (DESIGN.md §5.6): these stay the last two values before
+    // SHORT_PWRBTN_COUNT. When upstream appends an action here, it takes 41
+    // and these move up, so saved settings holding 41/42 then name upstream's
+    // actions: in the same change, add a one-time migration in
+    // CrossPointSettings.cpp (keyed on a settings version or a marker in
+    // bookfusion.json) that maps the old 41/42 to the new values.
+    BOOKFUSION_SYNC = 41,
+    BOOKFUSION_SYNC_SLEEP = 42,
     SHORT_PWRBTN_COUNT
   };
 

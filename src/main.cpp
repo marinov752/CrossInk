@@ -119,12 +119,16 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "activities/settings/KOReaderSettingsActivity.h"
 #include "activities/settings/OtaUpdateActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "bookfusion/BookFusionConfig.h"
 #include "components/UITheme.h"
 #include "components/icons/tablerFilledIcons.h"
 #include "fontIds.h"
 #include "network/UsbSerialFileTransfer.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/PluginBundle.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHooks.h"
+#endif
 #ifdef SIMULATOR
 #include <SimulatorLifecycle.h>
 
@@ -509,6 +513,9 @@ bool silentRestartToReader(const bool cleanImageBaseOnEntry) {
 
 bool silentRestartToNetwork(const NetworkBootTarget target, const uint32_t payload) {
   if (deepSleepInProgress) return false;
+#if CROSSINK_BOOKFUSION
+  bookfusion::cancelNetworkAndWait();
+#endif
   clearSilentRestartReaderPageBuild();
   LOG_DBG("MAIN", "Silent restart (target=network/%lu payload=%lu)", static_cast<unsigned long>(target),
           static_cast<unsigned long>(payload));
@@ -730,6 +737,11 @@ bool handleGlobalPowerButtonAction(const CrossPointSettings::SHORT_PWRBTN action
                                         BookActions::TouchscreenToggleSource::Button);
       activityManager.requestUpdate();
       return true;
+#if CROSSINK_BOOKFUSION
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC:
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC_SLEEP:
+      return bookfusion::handleGlobalShortcut(action);
+#endif
     default:
       return false;
   }
@@ -744,6 +756,12 @@ bool dispatchShortcutAction(const CrossPointSettings::SHORT_PWRBTN action) {
   if (action == CrossPointSettings::SHORT_PWRBTN::SYNC_PROGRESS && activityManager.handleShortcutAction(action)) {
     return true;
   }
+#if CROSSINK_BOOKFUSION
+  // The EPUB reader syncs its open book; elsewhere "sync now" drains pending pushes.
+  if (action == CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC && activityManager.handleShortcutAction(action)) {
+    return true;
+  }
+#endif
   return handleGlobalPowerButtonAction(action) || activityManager.handleShortcutAction(action);
 }
 
@@ -910,6 +928,12 @@ bool executeX4ProHomeButtonAction(const uint8_t action,
     dispatchShortcutAction(powerAction);
     return true;
   }
+#if CROSSINK_BOOKFUSION
+  if (bookfusion::isShortcutAction(powerAction)) {
+    dispatchShortcutAction(powerAction);
+    return true;
+  }
+#endif
   if (handleGlobalPowerButtonAction(powerAction, quickLockTrigger)) {
     return true;
   }
@@ -1631,6 +1655,15 @@ void setup() {
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
   I18N.begin(SETTINGS.languageCode, SETTINGS.languageCacheGeneration);
   HyphenationPackStore::begin();
+#if CROSSINK_BOOKFUSION && defined(SIMULATOR)
+  // Simulator only, opt-in (BookFusion slow-layout tests): CROSSINK_SIM_INSTALL_HYPH=<code> installs the
+  // local pack /.crossink/hyphenation/hyph-<code>.cphyph into the host flash image, active from the next
+  // boot, as the device's hyphenation download does. Unset: nothing.
+  if (const char* code = std::getenv("CROSSINK_SIM_INSTALL_HYPH")) {
+    LOG_INF("HYPH", "Simulator install %s: %s", code,
+            hyphenation_pack::resultName(HyphenationPackStore::install(code)));
+  }
+#endif
   // Normal boot store deferral adapted from Sichroteph/YACP commit
   // 20af8aee8d3e1d560456753b08d1f52e5488621f (MIT). Accessors load these
   // stores when Home, reader bookkeeping, or sync actually need them.
@@ -1643,6 +1676,9 @@ void setup() {
   }
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
+#if CROSSINK_BOOKFUSION
+  bookfusion::prepareAtBoot();
+#endif
   logBootHeap("boot state ready");
   // Silent restarts are invisible recovery steps, so they always retain the
   // current light state rather than applying wake or schedule policy.
@@ -2264,10 +2300,19 @@ void loop() {
 
   // Background delivery must not hold up text entry or wait for a screen
   // refresh after input was sampled: a stale touch-down can become a false hold.
+#if CROSSINK_BOOKFUSION
+  // One TLS session at a time: plugin delivery waits while BookFusion uses the radio.
+  if (!bookfusion::networkBusy() && !activityManager.isReaderActivity() &&
+      !activityManager.hasActivityNamed("KeyboardEntry")) {
+#else
   if (!activityManager.isReaderActivity() && !activityManager.hasActivityNamed("KeyboardEntry")) {
+#endif
     RenderLock lock(RenderLock::Mode::Try);
     if (lock.ownsLock()) pluginevents::pollOnline();
   }
+#if CROSSINK_BOOKFUSION
+  bookfusion::poll();
+#endif
   const unsigned long activityStartTime = millis();
   activityManager.loop();
 #if CROSSINK_APP_CAP_TOUCH

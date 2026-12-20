@@ -21,6 +21,7 @@
 #include "KOReaderCredentialStore.h"
 #include "QuickActions.h"
 #include "activities/settings/SettingsActivity.h"
+#include "bookfusion/BookFusionConfig.h"
 #include "components/UITheme.h"
 #include "util/Dictionary.h"
 #include "util/DictionaryRegistry.h"
@@ -541,7 +542,15 @@ inline uint8_t shortcutRawValue(const ShortcutOptionCatalog catalog, const Cross
 }
 
 inline void appendShortcutOptions(SettingInfo& setting, const ShortcutOptionCatalog catalog) {
+#if CROSSINK_BOOKFUSION
+  // Side buttons too (the reader passes unknown values on to its shortcut handler).
+  const bool bookFusionOptions = catalog == ShortcutOptionCatalog::PowerButton ||
+                                 catalog == ShortcutOptionCatalog::HomeButton ||
+                                 catalog == ShortcutOptionCatalog::SideButton;
+  const size_t extraOptions = (catalog == ShortcutOptionCatalog::PowerButton ? 2 : 0) + (bookFusionOptions ? 2 : 0);
+#else
   const size_t extraOptions = catalog == ShortcutOptionCatalog::PowerButton ? 2 : 0;
+#endif
   setting.enumValues.reserve(QuickActions::shortcutActionOrder.size() + 3 + extraOptions);
   setting.enumRawValues.reserve(QuickActions::shortcutActionOrder.size() + 3 + extraOptions);
 
@@ -577,6 +586,15 @@ inline void appendShortcutOptions(SettingInfo& setting, const ShortcutOptionCata
       setting.enumRawValues.push_back(CrossPointSettings::WAKE_ONLY);
     }
   }
+#if CROSSINK_BOOKFUSION
+  // Power press, Home key tap/double tap/long press and the side buttons.
+  if (bookFusionOptions) {
+    setting.enumValues.push_back(StrId::STR_BOOKFUSION_SYNC_NOW);
+    setting.enumRawValues.push_back(CrossPointSettings::BOOKFUSION_SYNC);
+    setting.enumValues.push_back(StrId::STR_BOOKFUSION_SYNC_SLEEP);
+    setting.enumRawValues.push_back(CrossPointSettings::BOOKFUSION_SYNC_SLEEP);
+  }
+#endif
 }
 
 inline SettingInfo buildShortcutSetting(const StrId nameId, uint8_t CrossPointSettings::* const valuePtr,
@@ -1131,13 +1149,20 @@ inline std::vector<SettingInfo> buildDisplaySleepSettingsList(const std::vector<
 
 inline std::vector<SettingInfo> buildSystemSettingsParentList(const std::vector<SettingInfo>& allSettings) {
   std::vector<SettingInfo> systemSettings;
+#if CROSSINK_BOOKFUSION
+  systemSettings.reserve(13);  // upstream's 12 plus the BookFusion row
+#else
   systemSettings.reserve(12);
+#endif
   systemSettings.push_back(SettingInfo::Submenu(StrId::STR_SYSTEM_DEVICE, SettingAction::SystemDevice));
   systemSettings.push_back(SettingInfo::Submenu(StrId::STR_SYSTEM_FILES_CACHE, SettingAction::SystemFilesCache));
   systemSettings.push_back(SettingInfo::Submenu(StrId::STR_READING_STATS, SettingAction::SystemReadingStats));
   systemSettings.push_back(SettingInfo::Submenu(StrId::STR_SYSTEM_ADVANCED, SettingAction::SystemAdvanced));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_WIFI_NETWORKS, SettingAction::Network));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_SYNC_SERVER, SettingAction::KOReaderSync));
+#if CROSSINK_BOOKFUSION
+  systemSettings.push_back(SettingInfo::Action(StrId::STR_BOOKFUSION, SettingAction::BookFusion));
+#endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_OPDS_SERVERS, SettingAction::OPDSBrowser));
   systemSettings.push_back(SettingInfo::Action(StrId::STR_PLUGINS, SettingAction::Plugins));
 #if !FREEINK_DEVICE_PICCO

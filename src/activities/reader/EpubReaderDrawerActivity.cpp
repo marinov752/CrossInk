@@ -30,6 +30,9 @@
 #include "SettingsList.h"
 #include "StablePageSelectionModel.h"
 #include "activities/reader/ControlsOptionsActivity.h"
+#if CROSSINK_BOOKFUSION
+#include <BookFusionStore.h>
+#endif
 #include "activities/settings/StatusBarSettingsActivity.h"
 #include "util/ImageDisplayMode.h"
 #if CROSSINK_SCALABLE_FONTS
@@ -514,9 +517,23 @@ void EpubReaderDrawerActivity::onEnter() {
   }
   if (mappedInput.hasTouchHardware()) mappedInput.setReaderTouchscreenOverride(true);
 
+#if CROSSINK_BOOKFUSION
+  // Designated: a field upstream adds or reorders cannot be filled by position.
+  const ReaderDrawerCatalog catalog = makeReaderDrawerCatalog({.hasFootnotes = hasFootnotes,
+                                                               .hasDictionary = hasDictionary,
+                                                               .hasBookmarks = hasBookmarks,
+                                                               .hasClippings = hasClippings,
+                                                               .showReadingPaceReset = showReadingPaceReset,
+                                                               .hasStablePageNumbers = stablePageCount > 0,
+                                                               .buttonDevice = !mappedInput.hasTouchHardware(),
+                                                               .globalStatsEnabled = globalStatsEnabled,
+                                                               .bookStatsEnabled = bookStatsEnabled,
+                                                               .bookFusionSignedIn = BOOKFUSION_STORE.isSignedIn()});
+#else
   const ReaderDrawerCatalog catalog = makeReaderDrawerCatalog(
       {hasFootnotes, hasDictionary, hasBookmarks, hasClippings, showReadingPaceReset, stablePageCount > 0,
        !mappedInput.hasTouchHardware(), globalStatsEnabled, bookStatsEnabled});
+#endif
   for (size_t tab = 0; tab < rootRows.size(); ++tab) {
     rootRows[tab].reserve(catalog[tab].count);
     rootRows[tab].assign(catalog[tab].items.begin(), catalog[tab].items.begin() + catalog[tab].count);
@@ -1953,6 +1970,11 @@ void EpubReaderDrawerActivity::activateRow(const RowId row) {
     case RowId::SendNearbyBook:
       action = EpubReaderMenuAction::SEND_NEARBY_BOOK;
       break;
+#if CROSSINK_BOOKFUSION
+    case RowId::BookFusionSync:
+      action = EpubReaderMenuAction::BOOKFUSION_SYNC;
+      break;
+#endif
     case RowId::ViewBookmarks:
       action = EpubReaderMenuAction::VIEW_BOOKMARKS;
       break;
@@ -3300,6 +3322,10 @@ const char* EpubReaderDrawerActivity::rowLabel(const RowId row) const {
       return tr(STR_NEARBY_POSITION_SYNC);
     case RowId::SendNearbyBook:
       return tr(STR_SEND_NEARBY_BOOK);
+#if CROSSINK_BOOKFUSION
+    case RowId::BookFusionSync:
+      return tr(STR_BOOKFUSION_SYNC_NOW);
+#endif
     case RowId::FontFamily:
       return tr(STR_FONT_FAMILY);
     case RowId::CharacterSpacing:
@@ -3487,6 +3513,9 @@ bool EpubReaderDrawerActivity::rowShowsNavigationCaret(const RowId row) const {
     case RowId::SyncProgress:
     case RowId::NearbyPositionSync:
     case RowId::SendNearbyBook:
+#if CROSSINK_BOOKFUSION
+    case RowId::BookFusionSync:
+#endif
       return false;
     default:
       return true;

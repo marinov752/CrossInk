@@ -12,6 +12,7 @@
 #include <PrintSerialization.h>
 #include <Serialization.h>
 
+#include "Epub/BookFusionLayoutConfig.h"
 #include "Epub/ReferencePageNavigation.h"
 #include "Epub/css/CssParser.h"
 #include "Page.h"
@@ -19,7 +20,20 @@
 #include "hyphenation/Hyphenator.h"
 #include "parsers/ChapterHtmlSlimParser.h"
 
+#if CROSSINK_BOOKFUSION && defined(SIMULATOR)
+#include <cstdlib>
+#endif
+
 namespace {
+#if CROSSINK_BOOKFUSION && defined(SIMULATOR)
+// Simulator only, opt-in (BookFusion slow-device tests): CROSSINK_SIM_LAYOUT_MS_PER_PAGE=N waits N ms after
+// every laid-out page, CROSSINK_SIM_LAYOUT_START_MS=N once per build start, so a fresh chapter takes as long
+// to lay out as on the X4 Pro (SD font, hyphenation, SD card). Unset: no delay.
+unsigned long simLayoutDelayMs(const char* name) {
+  const char* value = std::getenv(name);
+  return value && *value ? std::strtoul(value, nullptr, 10) : 0;
+}
+#endif
 constexpr uint32_t SECTION_CACHE_MAGIC = 0x535843FF;  // bytes: 0xFF, "CXS"
 // v62: Text blocks persist source whitespace semantics for font-preview reflow.
 // This changes their serialized payload, so full and suspended section caches
@@ -52,11 +66,24 @@ constexpr uint32_t SECTION_CACHE_MAGIC = 0x535843FF;  // bytes: 0xFF, "CXS"
 // v114: Lower ruled text by a pixel while preserving descender clearance.
 // v115: Center the main letter body between rules independently of descenders.
 // v118: Block spans affect pagination and word sizes carry inline paint flags.
+#if CROSSINK_BOOKFUSION
+// v119 (CrossInk BookFusion): injected image alt text no longer advances word
+// source offsets, so cached word SourceRanges match the BookFusion position walker.
+constexpr uint8_t SECTION_FILE_VERSION = 119;
+#else
 constexpr uint8_t SECTION_FILE_VERSION = 118;
+#endif
 // Suspended incremental build: valid pages plus LUTs and a parse-watermark trailer.
 // Change this with layout or payload changes so stale partial pages cannot resume
 // under a different layout contract.
+#if CROSSINK_BOOKFUSION
+// 0xB9 (CrossInk BookFusion; no upstream revision has used it): with v119
+// above, so a partial build suspended by an earlier firmware (old word source
+// offsets) does not resume either.
+constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xB9;
+#else
 constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xE7;
+#endif
 constexpr uint32_t HEADER_SIZE =
     sizeof(bool) + 4 * sizeof(uint32_t) + sizeof(PublisherFonts) + sizeof(SECTION_CACHE_MAGIC) + sizeof(uint8_t) +
     sizeof(int) + sizeof(float) + sizeof(bool) + sizeof(bool) + sizeof(uint8_t) + sizeof(uint16_t) + sizeof(uint16_t) +
@@ -206,6 +233,9 @@ uint32_t Section::onPageComplete(std::unique_ptr<Page> page) {
   if (builtPageCount_ > pageCount) {
     pageCount = builtPageCount_;
   }
+#if CROSSINK_BOOKFUSION && defined(SIMULATOR)
+  if (const unsigned long ms = simLayoutDelayMs("CROSSINK_SIM_LAYOUT_MS_PER_PAGE")) delay(ms);
+#endif
   return position;
 }
 
@@ -565,6 +595,9 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
     }
     return true;
   };
+#if CROSSINK_BOOKFUSION && defined(SIMULATOR)
+  if (const unsigned long ms = simLayoutDelayMs("CROSSINK_SIM_LAYOUT_START_MS")) delay(ms);
+#endif
   const bool effectiveFocusReadingEnabled = focusReadingEnabled;
   const bool effectiveGuideReadingEnabled = guideReadingEnabled;
   LOG_DBG("SCT",
@@ -941,6 +974,9 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const SectionBuildOptions
           spineIndex, static_cast<unsigned>(renderMode), buildOptions.isPreview() ? 1U : 0U, viewportWidth,
           viewportHeight, imageRendering, focusReadingEnabled, guideReadingEnabled, ESP.getFreeHeap(),
           ESP.getMaxAllocHeap());
+#if CROSSINK_BOOKFUSION && defined(SIMULATOR)
+  if (const unsigned long ms = simLayoutDelayMs("CROSSINK_SIM_LAYOUT_START_MS")) delay(ms);
+#endif
 
   {
     const auto sectionsDir = chapterDirectory(*epub, "/layout", spineIndex);

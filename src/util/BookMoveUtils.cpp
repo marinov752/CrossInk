@@ -17,6 +17,10 @@
 #include "ClippingStore.h"
 #include "CrossPointState.h"
 #include "RecentBooksStore.h"
+#include "bookfusion/BookFusionConfig.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHooks.h"
+#endif
 #include "sync/BookSyncFile.h"
 #include "sync/ProgressBookIterator.h"
 #include "sync/SyncPending.h"
@@ -46,6 +50,10 @@ bool getCachePath(const std::string& bookPath, const char* bookType, std::string
 }
 void updateSyncAfterRename(const std::string& oldPath, const std::string& newPath) {
   BookSyncFile::onRenamed(oldPath, newPath);
+#if CROSSINK_BOOKFUSION
+  // The BookFusion sidecar (<book>.meta.json) carries the book's identity.
+  bookfusion::moveSidecar(oldPath, newPath);
+#endif
   if (FsHelpers::hasEpubExtension(newPath)) {
     ProgressBookIterator::updateMovedPath(newPath, Epub::cachePathForFilePath(newPath, "/.crosspoint"));
   }

@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Epub/BookFusionLayoutConfig.h"
 #include "Epub/EpubRenderMode.h"
 #include "Epub/FootnoteEntry.h"
 #include "Epub/Page.h"
@@ -142,6 +143,12 @@ class ChapterHtmlSlimParser {
   bool malformedMarkupTruncated = false;
   bool htmlEnded_ = false;
   bool syntheticCharacterData = false;
+#if CROSSINK_BOOKFUSION
+  // Injected image alt text: counted as visible and reference text like
+  // upstream, but it is not chapter source text, so it neither advances
+  // sourceTextOffset nor gets a word SourceRange (BookFusion position walker).
+  bool bookFusionNoSourceText = false;
+#endif
   XML_Parser activeParser = nullptr;
   FsFile parseFile_;
   size_t parseFileOffset_ = 0;

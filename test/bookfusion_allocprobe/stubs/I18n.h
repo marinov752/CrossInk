@@ -1,0 +1,40 @@
+#pragma once
+// tr() for the probe: static texts, no heap (as the firmware string tables).
+enum ProbeStr : int {
+  STR_BOOKFUSION_BUSY,
+  STR_BOOKFUSION_CONFLICT,
+  STR_BOOKFUSION_HL_DELETE_WAITING_FORMAT,
+  STR_BOOKFUSION_HL_FAILED,
+  STR_BOOKFUSION_HL_FULL,
+  STR_BOOKFUSION_HL_OTHER_COPY,
+  STR_BOOKFUSION_HL_SUSPICIOUS,
+  STR_BOOKFUSION_HL_SYNCED_FORMAT,
+  STR_BOOKFUSION_HL_UNPLACED_FORMAT,
+  STR_BOOKFUSION_LOW_MEMORY,
+  STR_BOOKFUSION_NETWORK_ERROR,
+  STR_BOOKFUSION_NOT_LINKED,
+  STR_BOOKFUSION_NO_WIFI,
+  STR_BOOKFUSION_RADIO_BUSY,
+  STR_BOOKFUSION_REJECTED,
+  STR_BOOKFUSION_RELINK_NEEDED,
+  STR_BOOKFUSION_SIGN_IN_FIRST,
+  STR_BOOKFUSION_SYNCED,
+  STR_BOOKFUSION_SYNCING,
+  STR_BOOKFUSION_UP_TO_DATE,
+  STR_BOOKFUSION_WIFI_FAILED,
+  STR_BOOKFUSION_DIFFERENT_COPY,
+  STR_BOOKFUSION_NOT_SENT_OTHER_COPY,
+};
+inline const char* probeTr(const int id) {
+  switch (id) {
+    case STR_BOOKFUSION_HL_DELETE_WAITING_FORMAT:
+      return "BookFusion: %u deletions waiting";
+    case STR_BOOKFUSION_HL_SYNCED_FORMAT:
+      return "BookFusion: synced \xC2\xB7 highlights: %u";
+    case STR_BOOKFUSION_HL_UNPLACED_FORMAT:
+      return "BookFusion: %u highlights not placed";
+    default:
+      return "BookFusion: status text of typical length";
+  }
+}
+#define tr(id) probeTr(id)

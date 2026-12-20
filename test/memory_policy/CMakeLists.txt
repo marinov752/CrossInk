@@ -62,6 +62,13 @@ target_compile_definitions(BackgroundBuildMemoryGuardTest PRIVATE ARDUINO_ARCH_E
 target_link_libraries(BackgroundBuildMemoryGuardTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(BackgroundBuildMemoryGuardTest)
 
+# CrossInk fork: the X4 Pro branch of the guard (CROSSINK_BOOKFUSION).
+add_executable(BookFusionLayoutGuardTest BookFusionLayoutGuardTest.cpp)
+target_include_directories(BookFusionLayoutGuardTest PRIVATE stubs ${REPO_ROOT}/lib/Memory ${REPO_ROOT}/lib/MemoryBudget ${REPO_ROOT}/lib/miniz/src)
+target_compile_definitions(BookFusionLayoutGuardTest PRIVATE ARDUINO_ARCH_ESP32=1 CROSSINK_MEMORY_TEST=1 FREEINK_DEVICE_X4PRO=1)
+target_link_libraries(BookFusionLayoutGuardTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(BookFusionLayoutGuardTest)
+
 add_executable(CssCacheSourceTest CssCacheSourceTest.cpp)
 target_include_directories(CssCacheSourceTest PRIVATE stubs ${REPO_ROOT}/lib/Epub/Epub/css)
 target_link_libraries(CssCacheSourceTest PRIVATE crosspoint_test_common GTest::gtest_main)

@@ -20,6 +20,9 @@
 #include "clippings/ClippingIdentity.h"
 #include "clippings/ClippingPreview.h"
 #include "sync/SyncFiles.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHighlights.h"
+#endif
 
 namespace {
 constexpr uint8_t LEGACY_VERSION = 1;
@@ -309,7 +312,20 @@ ClippingStore::AddResult ClippingStore::addClipping(const uint16_t spineIndex, c
 
 bool ClippingStore::removeClippingAt(const size_t index) {
   if (!loaded || index >= clippings.size()) return false;
+#if CROSSINK_BOOKFUSION
+  // A BookFusion import of this book: its deletion reaches BookFusion through the highlight map and the
+  // deletion evidence; a clipping-sync tombstone for its key would never be cleared (rehearsal F4).
+  bool needsDeletion = clippings[index].scoped;
+  if (needsDeletion) {
+    const std::string own = bookfusion::hlsync::importKeyPrefix(*this);
+    std::string key;
+    if (!own.empty() && readKey(clippings[index], key) && key.size() > own.size() && key.starts_with(own)) {
+      needsDeletion = false;
+    }
+  }
+#else
   const bool needsDeletion = clippings[index].scoped;
+#endif
   if (needsDeletion && deletedIds.size() >= CLIPPING_MAX_PER_BOOK) {
     LOG_ERR("CLIP", "Sync pending deletions before removing more clippings");
     return false;
@@ -321,6 +337,10 @@ bool ClippingStore::removeClippingAt(const size_t index) {
     deletedIds.reserve(deletedIds.size() + 1);
     deletedIds.push_back(id);
   }
+#if CROSSINK_BOOKFUSION
+  // Deletion evidence for BookFusion highlight sync: computed before the erase, kept only once saved.
+  const uint64_t bookFusionFp = bookfusion::hlsync::evidenceFor(*this, clippings[index]);
+#endif
   Clipping clipping = std::move(clippings[index]);
   clippings.erase(clippings.begin() + index);
   dirty = true;
@@ -331,6 +351,9 @@ bool ClippingStore::removeClippingAt(const size_t index) {
     return false;
   }
   pendingSync.mark(bookFilePath, SyncPending::CLIPPINGS_BIT);
+#if CROSSINK_BOOKFUSION
+  bookfusion::hlsync::noteRemoved(bookFilePath, &bookFusionFp, bookFusionFp ? 1 : 0);
+#endif
   return true;
 }
 
@@ -478,6 +501,9 @@ void ClippingStore::clearAll() {
     return;
   }
   deletedIds.reserve(previousCount + tombstones);
+#if CROSSINK_BOOKFUSION
+  const std::string bookFusionOwn = bookfusion::hlsync::importKeyPrefix(*this);
+#endif
   for (size_t i = 0; i < clippings.size(); ++i) {
     if (!clippings[i].scoped) continue;
     std::string id;
@@ -485,8 +511,16 @@ void ClippingStore::clearAll() {
       deletedIds.resize(previousCount);
       return;
     }
+#if CROSSINK_BOOKFUSION
+    // Rehearsal F4: BookFusion imports leave no tombstone (the map and the evidence carry their deletion).
+    if (!bookFusionOwn.empty() && id.size() > bookFusionOwn.size() && id.starts_with(bookFusionOwn)) continue;
+#endif
     deletedIds.push_back(std::move(id));
   }
+#if CROSSINK_BOOKFUSION
+  std::vector<uint64_t> bookFusionFps;
+  bookfusion::hlsync::evidenceForAll(*this, bookFusionFps);
+#endif
   // One atomic save removes the selections and retains all deletion IDs.
   const bool wasDirty = dirty;
   auto previous = std::move(clippings);
@@ -498,6 +532,9 @@ void ClippingStore::clearAll() {
     dirty = wasDirty;
     return;
   }
+#if CROSSINK_BOOKFUSION
+  bookfusion::hlsync::noteRemoved(bookFilePath, bookFusionFps.data(), bookFusionFps.size());
+#endif
   pendingSync.mark(bookFilePath, SyncPending::CLIPPINGS_BIT);
 }
 
@@ -796,8 +833,18 @@ bool ClippingStore::mergeFromSync(const std::string& path, const Clipping& clipp
       return store.writeToFile({.index = match, .key = &key});
     }
     if (!deleted) return !sourceUpgrade || store.writeToFile({});
+#if CROSSINK_BOOKFUSION
+    // Deletion evidence for BookFusion highlight sync: a removal from the clipping server is a removal too.
+    const uint64_t bookFusionFp = bookfusion::hlsync::evidenceFor(store, store.clippings[match]);
+#endif
     store.clippings.erase(store.clippings.begin() + match);
+#if CROSSINK_BOOKFUSION
+    if (!store.writeToFile({})) return false;
+    bookfusion::hlsync::noteRemoved(store.bookFilePath, &bookFusionFp, bookFusionFp ? 1 : 0);
+    return true;
+#else
     return store.writeToFile({});
+#endif
   }
   if (deleted) {
     // The empty store anchors the optional cursor even for tombstone-only books.

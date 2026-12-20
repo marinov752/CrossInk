@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "bookfusion/BookFusionConfig.h"
 #include "sync/SyncPending.h"
 
 inline constexpr size_t CLIPPING_CHAPTER_TITLE_MAX = 48;
@@ -217,6 +218,26 @@ class ClippingStore {
                                    RenameMigration& migration);
   static bool commitRenameMigration(RenameMigration& migration);
   static bool rollbackRenameMigration(RenameMigration& migration);
+#if CROSSINK_BOOKFUSION
+  // BookFusion highlight sync (src/bookfusion/BookFusionClippingBridge.cpp).
+  struct BookFusionImport {
+    Clipping clipping;
+    std::string text;
+    std::string key;
+  };
+  using BookFusionVisitFn = void (*)(void* context, size_t index, const Clipping& clipping, const std::string& key,
+                                     const std::string& text);
+  // Reads every record with its key and text in one pass over the store file. False on a read error.
+  bool bookFusionVisit(BookFusionVisitFn fn, void* context) const;
+  // The sync key of record `index` (empty for a clipping made here). False on a read error.
+  bool bookFusionKey(size_t index, std::string& key) const;
+  // Removes the records at `removals` and appends `imports` with one rewrite; tombstones whose id starts
+  // with `ownPrefix` are dropped. False leaves the store as it was.
+  bool bookFusionApply(const std::vector<uint16_t>& removals, const std::vector<BookFusionImport>& imports,
+                       const std::string& ownPrefix);
+  bool bookFusionReady() const { return loaded; }
+  const std::string& bookFusionBookPath() const { return bookFilePath; }
+#endif
 
  private:
   static ClippingStore instance;

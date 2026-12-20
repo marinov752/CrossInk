@@ -1,3 +1,13 @@
+> **CrossInk with BookFusion sync for the Xteink X4 Pro.** This fork of [CrossInk](https://github.com/uxjulia/CrossInk) syncs reading positions, highlights and notes with your [BookFusion](https://www.bookfusion.com/) library, automatically when a book opens or closes and when the reader wakes or sleeps. Nothing else changes, and only the X4 Pro build has it.
+>
+> - **Install:** download `firmware-x4-pro-v….bin` from the [latest release](../../releases/latest), copy it to the SD card and use Settings > System > SD Card Firmware Update. X4 Pro only.
+> - **Updates:** after that first install, Settings > System > Check for Updates finds new releases of this fork.
+> - **Set up:** Settings > System > BookFusion > Sign in, then scan the QR code or enter the code on your phone.
+>
+> Details: [BOOKFUSION.md](BOOKFUSION.md) and [CHANGELOG.bookfusion.md](CHANGELOG.bookfusion.md). The rest of this readme is CrossInk's own.
+
+---
+
 > **This is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** with a focus on improved fonts and minimal reading stats.
 
 ### Supported Devices

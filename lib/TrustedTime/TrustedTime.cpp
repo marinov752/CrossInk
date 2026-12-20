@@ -1,6 +1,8 @@
 #include "TrustedTime.h"
 
 #include <Arduino.h>
+
+#include "BookFusionTimeConfig.h"
 #ifdef SIMULATOR
 #include <freertos/FreeRTOS.h>
 #endif
@@ -122,6 +124,14 @@ void configureSntp() {
 }  // namespace
 
 void init() {
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: syncLock gets its FreeRTOS mutex at its first lock and keeps it. That first lock is
+  // BookFusion's startSync() inside a radio session, where the mutex would sit between the Wi-Fi buffers and
+  // split the largest internal heap block once the radio is off. Make it now, at boot.
+  {
+    std::lock_guard<std::mutex> warm(syncLock);
+  }
+#endif
   std::lock_guard<std::mutex> lock(persistedFloorLock);
   sntp_set_time_sync_notification_cb(&onTimeSynced);
   const int64_t floor = readFloor();

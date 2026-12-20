@@ -19,6 +19,10 @@
 #include "SdCardFontSystem.h"
 #include "WifiCredentialStore.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "bookfusion/BookFusionConfig.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHooks.h"
+#endif
 #include "components/TouchActionButtons.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
@@ -217,6 +221,10 @@ void WifiSelectionActivity::onRowEvent(const fui::ActionEvent& event, void* user
 
 void WifiSelectionActivity::onEnter() {
   Activity::onEnter();
+#if CROSSINK_BOOKFUSION
+  // This screen owns the radio from here on.
+  bookfusion::cancelNetworkAndWait();
+#endif
   LOG_INF("WIFI", "selection enter free=%u maxAlloc=%u stack=%u", ESP.getFreeHeap(), ESP.getMaxAllocHeap(),
           static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
   // WiFi startup needs several contiguous driver buffers. Release the SD-font

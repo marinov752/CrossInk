@@ -13,6 +13,7 @@
 #include "CrossPointSettings.h"
 #include "FilenameFontSystem.h"
 #include "activities/Activity.h"
+#include "bookfusion/BookFusionConfig.h"
 #include "components/MenuNavigationNote.h"
 #include "components/OptionPopup.h"
 #include "util/ButtonNavigator.h"
@@ -63,6 +64,9 @@ enum class SettingAction {
   DownloadFonts,
   TtfRendering,
   ClockSync,
+#if CROSSINK_BOOKFUSION
+  BookFusion,
+#endif
 };
 
 struct SettingInfo {

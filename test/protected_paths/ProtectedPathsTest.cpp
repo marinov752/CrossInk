@@ -9,8 +9,22 @@ TEST(ProtectedPaths, CredentialStoresAreSensitive) {
   EXPECT_TRUE(isSensitivePath("/.crosspoint/wifi.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/opds.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/koreader.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/bookfusion.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/bookfusion.json.bak"));
+  EXPECT_FALSE(isPluginPath("/.crosspoint/bookfusion.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/wifi.json.tmp"));
   EXPECT_TRUE(isSensitivePath("/.CrossPoint/WIFI.json"));
+}
+
+// transferFilesOnly checks SENSITIVE_FILES[0] and [1] by position, so entries
+// added by the fork (bookfusion.json) are appended and the first two stay put.
+TEST(ProtectedPaths, TransferOnlyEntriesKeepTheirPositions) {
+  EXPECT_STREQ(protectedpaths::SENSITIVE_FILES[0], "/.crosspoint/xfer");
+  EXPECT_STREQ(protectedpaths::SENSITIVE_FILES[1], "/.crosspoint/usb-upload.tmp");
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/xfer/a.bin", false, true));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/usb-upload.tmp", false, true));
+  EXPECT_FALSE(isSensitivePath("/.crosspoint/bookfusion.json", false, true));
+  EXPECT_FALSE(isSensitivePath("/.crosspoint/koreader.json", false, true));
 }
 
 TEST(ProtectedPaths, SpellingVariantsCannotDodgeTheMatch) {

@@ -4,6 +4,8 @@
 #include <memory>
 #include <string>
 
+#include "bookfusion/BookFusionConfig.h"
+
 class Activity;
 
 enum class FrontlightPanelAction : uint8_t {
@@ -11,6 +13,9 @@ enum class FrontlightPanelAction : uint8_t {
   SyncProgress,
   NearbyPositionSync,
   SendNearbyBook,
+#if CROSSINK_BOOKFUSION
+  BookFusionSync,
+#endif
 };
 
 enum class FrontlightBookSource : uint8_t { CurrentBook = 0, LastBook, DeviceOnly };

@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "bookfusion/BookFusionConfig.h"
+
 enum class EpubReaderMenuAction : uint8_t {
   SELECT_CHAPTER,
   FOOTNOTES,
@@ -35,6 +37,9 @@ enum class EpubReaderMenuAction : uint8_t {
   SET_BOOK_DICTIONARY,
   STATUS_BAR_SETTINGS,
   RESET_BOOK_READER_SETTINGS,
+#if CROSSINK_BOOKFUSION
+  BOOKFUSION_SYNC,
+#endif
 };
 
 enum class ReaderDrawerTab : uint8_t { Font = 0, Layout = 1, More = 2, Location = 3, Settings = 4, Count };
@@ -157,6 +162,9 @@ enum class ReaderDrawerCatalogItem : uint8_t {
   NearbyPositionSync,
   SendNearbyBook,
   BookWordHoldAction,
+#if CROSSINK_BOOKFUSION
+  BookFusionSync,
+#endif
 };
 
 struct ReaderDrawerAvailability {
@@ -169,6 +177,9 @@ struct ReaderDrawerAvailability {
   bool buttonDevice = false;
   bool globalStatsEnabled = true;
   bool bookStatsEnabled = true;
+#if CROSSINK_BOOKFUSION
+  bool bookFusionSignedIn = false;
+#endif
 };
 
 struct ReaderDrawerTabCatalog {
@@ -235,6 +246,10 @@ constexpr ReaderDrawerCatalog makeReaderDrawerCatalog(const ReaderDrawerAvailabi
     location.add(ReaderDrawerCatalogItem::NearbyPositionSync);
     location.add(ReaderDrawerCatalogItem::SendNearbyBook);
   }
+#if CROSSINK_BOOKFUSION
+  // Touch devices too (the X4 Pro has no button drawer).
+  if (available.bookFusionSignedIn) location.add(ReaderDrawerCatalogItem::BookFusionSync);
+#endif
   location.add(ReaderDrawerCatalogItem::Screenshot);
   location.add(ReaderDrawerCatalogItem::DisplayQr);
 

@@ -2714,6 +2714,9 @@ void EpubReaderActivity::onEnter() {
 }
 
 void EpubReaderActivity::onExit() {
+#if CROSSINK_BOOKFUSION
+  bookFusionCancelNetwork();
+#endif
   sdFontSystem.setContentSizeScales({512, 192});
   sdFontSystem.setSettingsPersistenceCallback(nullptr, nullptr);
   // Drop the scalable-family catalog retained during reading. The active font
@@ -2742,6 +2745,9 @@ void EpubReaderActivity::onExit() {
     LOG_ERR("ERS", "Failed to flush debounced reader progress on exit");
   }
   pluginEvents.exit(getCurrentBookPath(), getScreenshotInfo().progressPercent);
+#if CROSSINK_BOOKFUSION
+  bookFusionOnExit();
+#endif
 
   // Reset orientation back to portrait for the rest of the UI
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
@@ -3052,8 +3058,13 @@ bool EpubReaderActivity::backgroundSectionBuildHasHeap() {
   }
 
   if (!backgroundBuildPausedForLowMemory) {
+#if CROSSINK_BOOKFUSION
+    LOG_DBG("ERS", "Pausing background section build: low heap (free=%u, maxAlloc=%u, need %u/%u)", heap.freeHeap,
+            heap.maxAllocHeap, MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE, BackgroundBuildMemoryGuard::minLargestBlock());
+#else
     LOG_DBG("ERS", "Pausing background section build: low heap (free=%u, maxAlloc=%u, need %u/%u)", heap.freeHeap,
             heap.maxAllocHeap, MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE, MemoryBudget::EPUB_TEXT_LAYOUT_MIN_MAX_ALLOC);
+#endif
   }
   backgroundBuildPausedForLowMemory = true;
   return false;
@@ -3361,6 +3372,9 @@ void EpubReaderActivity::loop() {
   pluginEvents.pollWhenIdle(getCurrentBookPath());
   flushPendingSyncMark();
   if (keptOffer && !keptOfferShown && offerKeptPosition()) return;
+#if CROSSINK_BOOKFUSION
+  if (bookFusionLoop()) return;
+#endif
   if (!hyphenationPackChecked && checkHyphenationPack()) return;
   syncStatsTrackingState();
   if (pendingTtfRenderRelayout && epub) {
@@ -4924,6 +4938,11 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
     case EpubReaderMenuAction::ROTATE_SCREEN:
     case EpubReaderMenuAction::READER_OPTIONS:
       break;
+#if CROSSINK_BOOKFUSION
+    case EpubReaderMenuAction::BOOKFUSION_SYNC:
+      bookFusionManualSync();
+      break;
+#endif
   }
 }
 
@@ -5032,6 +5051,12 @@ bool EpubReaderActivity::handleFrontlightPanelResult(const FrontlightPanelResult
     handled = true;
   }
   if (result.action == FrontlightPanelAction::None) return handled;
+#if CROSSINK_BOOKFUSION
+  if (result.action == FrontlightPanelAction::BookFusionSync) {
+    bookFusionManualSync();
+    return true;
+  }
+#endif
   if (result.action != FrontlightPanelAction::SyncProgress &&
       result.action != FrontlightPanelAction::NearbyPositionSync &&
       result.action != FrontlightPanelAction::SendNearbyBook) {
@@ -5788,6 +5813,13 @@ bool EpubReaderActivity::handleShortcutAction(const uint8_t rawAction) {
     case CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH:
     case CrossPointSettings::SHORT_PWRBTN::SHORT_PWRBTN_COUNT:
       return false;
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC:
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC_SLEEP:
+#if CROSSINK_BOOKFUSION
+      return bookFusionShortcut(action);
+#else
+      return true;  // persisted values act as IGNORE without BookFusion
+#endif
   }
   return false;
 }
@@ -5880,6 +5912,10 @@ bool EpubReaderActivity::handleShortcutAction(const CrossPointSettings::SHORT_PW
     case CrossPointSettings::SHORT_PWRBTN::TOGGLE_PAGE_TURN_GESTURES:
     case CrossPointSettings::SHORT_PWRBTN::TOGGLE_TOUCHSCREEN:
       return handleGlobalPowerButtonAction(action);
+#if CROSSINK_BOOKFUSION
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC:
+      return bookFusionShortcut(action);
+#endif
     default:
       return false;
   }
@@ -6730,7 +6766,26 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     }
     LOG_ERR("ERS", "Low heap during %s; silent restarting to retry page %d (spine=%d)", stage, targetPage,
             currentSpineIndex);
+#if CROSSINK_BOOKFUSION
+    // A content position not applied yet (a BookFusion jump into this chapter, a saved position) outlives
+    // the restart: save its visible text offset, not the offset of the page laid out so far (the chapter
+    // start), so the restarted reader resolves it again.
+    if (pendingRelayoutReposition && cachedVisibleTextOffset && cachedSpineIndex == currentSpineIndex &&
+        !activeFootnotePreview) {
+      if (section && section->isBuilding()) section->releaseBuildFile();
+      if (!EpubReaderUtils::saveProgress(*epub, currentSpineIndex, std::max(0, savedPage), std::max(0, pageCount),
+                                         cachedVisibleTextOffset)) {
+        LOG_ERR("ERS", "Skipping silent restart because progress save failed");
+        return false;
+      }
+      RecentBookProgress::saveCachedEpubPercent(*epub, currentSpineIndex, std::max(0, savedPage),
+                                                std::max(0, pageCount));
+      LOG_INF("ERS", "Silent restart keeps visible text offset %lu",
+              static_cast<unsigned long>(*cachedVisibleTextOffset));
+    } else if (!saveProgress(currentSpineIndex, std::max(0, savedPage), std::max(0, pageCount))) {
+#else
     if (!saveProgress(currentSpineIndex, std::max(0, savedPage), std::max(0, pageCount))) {
+#endif
       LOG_ERR("ERS", "Skipping silent restart because progress save failed");
       return false;
     }
@@ -8166,6 +8221,9 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
       const char* msg = completedFeedbackIsFinished ? tr(STR_MARKED_FINISHED) : tr(STR_MARKED_UNFINISHED);
       drawToastBuffer(renderer, msg);
     }
+#if CROSSINK_BOOKFUSION
+    if (const char* bookFusionMsg = bookFusionToastText()) drawToastBuffer(renderer, bookFusionMsg);
+#endif
     if (pendingTiltPageTurnFeedback) {
       const char* msg = homeButtonInReaderFeedback
                             ? (tiltPageTurnFeedbackEnabled ? tr(STR_HOME_BUTTON_ENABLED) : tr(STR_HOME_BUTTON_DISABLED))
@@ -9203,6 +9261,9 @@ bool EpubReaderActivity::checkpointReadingStatsBeforeRestart() {
 }
 
 bool EpubReaderActivity::saveProgressBeforeRestart() {
+#if CROSSINK_BOOKFUSION
+  bookFusionCancelNetwork();
+#endif
   // Silent network-mode restarts skip onExit(); coordinate with the render task.
   RenderLock lock(*this);
   bool saved = checkpointReadingStatsBeforeRestart();

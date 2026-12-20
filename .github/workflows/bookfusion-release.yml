@@ -1,0 +1,130 @@
+# CrossInk fork: builds the Xteink X4 Pro firmware with BookFusion sync and publishes it as
+# the latest release of this repository. Firmware built here checks this repository's
+# releases for updates, so the X4 Pro finds each new release under
+# Settings > System > Check for Updates. Start it from the Actions tab with "Run workflow".
+name: BookFusion X4 Pro release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "What changed (optional, shown on the release page)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bookfusion-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Upstream CrossInk publishes its own releases; this workflow is for forks only.
+    if: github.repository != 'uxjulia/CrossInk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      # Releases are <CrossInk version>.<build>, e.g. v2.0.0.1, v2.0.0.2, then v2.0.1.1 after
+      # merging CrossInk 2.0.1. The X4 Pro compares four numeric segments, so each build is
+      # newer than the one before and than the CrossInk version it is based on.
+      - name: Resolve the release version
+        id: version
+        run: |
+          base="$(sed -n '/^\[crossink\]$/,/^\[/s/^version = //p' platformio.ini | head -n1 | tr -d '[:space:]')"
+          if [[ ! "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected [crossink] version '$base' in platformio.ini"
+            exit 1
+          fi
+          git fetch --tags --force origin
+          last=0
+          for tag in $(git tag -l "v${base}.*"); do
+            build="${tag#v${base}.}"
+            if [[ "$build" =~ ^[0-9]+$ ]] && (( build > last )); then last=$build; fi
+          done
+          version="${base}.$((last + 1))"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: v$version"
+
+      - uses: ./.github/actions/setup-platformio
+        with:
+          cache-scope: bookfusion-x4-pro
+
+      - name: BookFusion native tests
+        run: |
+          set -euo pipefail
+          jobs="$(nproc)"
+          for suite in account allocprobe bridge highlights position sync; do
+            cmake -S "test/bookfusion_${suite}" -B "build-tests/bookfusion_${suite}" -DCMAKE_BUILD_TYPE=Debug
+            cmake --build "build-tests/bookfusion_${suite}" -j "$jobs"
+            ctest --test-dir "build-tests/bookfusion_${suite}" --output-on-failure -j "$jobs" --timeout 900
+          done
+          # The X4 Pro layout memory floor lives in upstream's test tree (test/memory_policy).
+          cmake -S test -B build-tests/upstream -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-tests/upstream -j "$jobs" --target BookFusionLayoutGuardTest BackgroundBuildMemoryGuardTest
+          ctest --test-dir build-tests/upstream --output-on-failure -R '^(BookFusionLayoutGuardTest|BackgroundBuildMemoryGuardTest)\.'
+
+      - name: Build the X4 Pro firmware
+        env:
+          CROSSINK_RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          PLATFORMIO_BUILD_FLAGS: '-DCROSSINK_OTA_RELEASE_URL=\"https://api.github.com/repos/${{ github.repository }}/releases/latest\"'
+        run: pio run -j1 -e x4-pro
+
+      - name: Check the firmware
+        id: firmware
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          f=".pio/build/x4-pro/firmware-x4-pro-v${VERSION}.bin"
+          test -s "$f"
+          python3 - "$f" <<'PY'
+          import sys
+          image = open(sys.argv[1], 'rb').read()
+          assert image[0] == 0xE9, 'not an ESP32 application image'
+          assert image[12] == 9, 'not an ESP32-S3 image'
+          PY
+          if ! grep -aqF "https://api.github.com/repos/${REPO}/releases/latest" "$f"; then
+            echo "::error::The firmware does not check this repository for updates"
+            exit 1
+          fi
+          if ! grep -aqF "${VERSION}-x4-pro" "$f"; then
+            echo "::error::The firmware does not carry version ${VERSION}-x4-pro"
+            exit 1
+          fi
+          if grep -aqF CROSSINK_SIM "$f"; then
+            echo "::error::Simulator-only code in the firmware"
+            exit 1
+          fi
+          sha256sum "$f"
+          echo "path=$f" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          FIRMWARE: ${{ steps.firmware.outputs.path }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          {
+            echo "CrossInk ${VERSION%.*} with BookFusion sync (build ${VERSION##*.}), for the Xteink X4 Pro only."
+            echo
+            if [ -n "$NOTES" ]; then
+              printf '%s\n\n' "$NOTES"
+            fi
+            echo "Install on the X4 Pro: Settings > System > Check for Updates."
+            echo "Changes: see CHANGELOG.bookfusion.md."
+          } > release-notes.md
+          gh release create "v${VERSION}" "$FIRMWARE" \
+            --target "$GITHUB_SHA" \
+            --title "v${VERSION} (BookFusion, X4 Pro)" \
+            --notes-file release-notes.md \
+            --latest

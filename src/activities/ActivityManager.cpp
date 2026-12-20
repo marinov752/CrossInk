@@ -30,6 +30,10 @@
 #include "CrossPointState.h"
 #include "FilenameFontSystem.h"
 #include "GlobalActions.h"
+#include "bookfusion/BookFusionConfig.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHooks.h"
+#endif
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
 #include "ReleaseNotes.h"
@@ -1167,6 +1171,10 @@ void ActivityManager::goToReaderAndRunMenuAction(std::string path, const uint8_t
 bool ActivityManager::goToSleep(bool fromTimeout) {
   // Hold the visible page steady from the first sleep indication through reader saves.
   RenderLock lock;
+#if CROSSINK_BOOKFUSION
+  // Free the radio before plugin sleep delivery; the reader's onExit() captures.
+  bookfusion::cancelNetworkAndWait();
+#endif
   const bool readerPage = canSnapshotForSleepOverlay();
   const bool quickResume = SETTINGS.usesQuickResumeSleep(fromTimeout);
   auto sleepActivity = makeUniqueNoThrow<SleepActivity>(renderer, mappedInput, readerPage, getCurrentBookPath(),
@@ -1204,6 +1212,10 @@ bool ActivityManager::goToSleep(bool fromTimeout) {
   currentActivity = std::move(sleepActivity);
   if (sleepScreen && !earlyMoon && !renderBeforeExit) sleepScreen->onEnter();
   if (deliverAfterScreen) pluginevents::deliverSleepEvents();
+#if CROSSINK_BOOKFUSION
+  // Not gated by pluginsEnabled: BookFusion is firmware, not a plugin.
+  bookfusion::deliverOnSleep();
+#endif
   return sleepScreen && sleepScreen->hasMonochromeFrame();
 }
 

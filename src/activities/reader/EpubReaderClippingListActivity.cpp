@@ -17,6 +17,12 @@
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
+#if CROSSINK_BOOKFUSION
+#include <Logging.h>
+#include <Memory.h>
+
+#include "activities/util/KeyboardEntryActivity.h"
+#endif
 
 namespace fui = freeink::ui;
 
@@ -231,6 +237,9 @@ void EpubReaderClippingListActivity::openSelectedDetail() {
     text.clear();
   }
   buildOneLineSnippetText(text, detailText);
+#if CROSSINK_BOOKFUSION
+  bookfusion::readClippingNote(CLIPPINGS, static_cast<size_t>(selectedIndex), bookFusionNote);
+#endif
   detailMode = true;
   detailPage = 0;
   detailLayoutWidth = 0;
@@ -245,6 +254,9 @@ void EpubReaderClippingListActivity::rebuildDetailLayoutIfNeeded() {
   if (textWidth == detailLayoutWidth && linesPerPage == detailLinesPerPage && !detailLines.empty()) return;
 
   buildWrappedDetailLines(renderer, renderer.filenameFontId(UI_10_FONT_ID), detailText, textWidth, detailLines);
+#if CROSSINK_BOOKFUSION
+  appendBookFusionNoteLines(textWidth);
+#endif
   if (detailLines.empty()) detailLines.push_back("");
   detailLayoutWidth = textWidth;
   detailLinesPerPage = linesPerPage;
@@ -284,6 +296,12 @@ void EpubReaderClippingListActivity::showClippingActionMenu(const bool ignoreIni
   std::vector<FileBrowserActionActivity::MenuItem> items;
   items.reserve(1);
   items.push_back({FileBrowserAction::Delete, StrId::STR_DELETE});
+#if CROSSINK_BOOKFUSION
+  if (bookfusion::readClippingNote(CLIPPINGS, static_cast<size_t>(selectedIndex), bookFusionNote) &&
+      bookFusionNote.editable) {
+    items.push_back({static_cast<FileBrowserAction>(bookfusion::kClippingNoteAction), StrId::STR_BOOKFUSION_HL_NOTE});
+  }
+#endif
 
   startActivityForResult(
       std::make_unique<FileBrowserActionActivity>(renderer, mappedInput, title, std::move(items),
@@ -297,6 +315,12 @@ void EpubReaderClippingListActivity::showClippingActionMenu(const bool ignoreIni
         }
 
         const auto* actionResult = std::get_if<FileBrowserActionResult>(&result.data);
+#if CROSSINK_BOOKFUSION
+        if (actionResult && actionResult->action == bookfusion::kClippingNoteAction) {
+          editBookFusionNote();
+          return;
+        }
+#endif
         if (!actionResult || static_cast<FileBrowserAction>(actionResult->action) != FileBrowserAction::Delete) {
           requestUpdate();
           return;
@@ -659,3 +683,56 @@ void EpubReaderClippingListActivity::render(RenderLock&&) {
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
   renderer.displayBuffer();
 }
+
+#if CROSSINK_BOOKFUSION
+void EpubReaderClippingListActivity::appendBookFusionNoteLines(const int textWidth) {
+  if (!bookFusionNote.shown || bookFusionNote.note.empty()) return;
+  const int fontId = renderer.filenameFontId(UI_10_FONT_ID);
+  detailLines.emplace_back();
+  detailLines.emplace_back(bookFusionNote.deviceOnly ? tr(STR_BOOKFUSION_HL_NOTE_LOCAL)
+                           : bookFusionNote.editable ? tr(STR_NOTE)
+                                                     : tr(STR_BOOKFUSION_HL_NOTE_READ_ONLY));
+  // One wrapped block per line of the note (a merged note keeps both sides on their own lines).
+  const std::string& note = bookFusionNote.note;
+  std::string line;
+  std::vector<std::string> wrapped;
+  size_t start = 0;
+  while (start <= note.size()) {
+    const size_t end = note.find('\n', start);
+    buildOneLineSnippetText(note.substr(start, end == std::string::npos ? std::string::npos : end - start), line);
+    buildWrappedDetailLines(renderer, fontId, line, textWidth, wrapped);
+    if (wrapped.empty()) wrapped.emplace_back();
+    detailLines.insert(detailLines.end(), wrapped.begin(), wrapped.end());
+    if (end == std::string::npos) break;
+    start = end + 1;
+  }
+}
+
+void EpubReaderClippingListActivity::editBookFusionNote() {
+  if (!bookFusionNote.editable) {
+    requestUpdate();
+    return;
+  }
+  auto keyboard =
+      makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_BOOKFUSION_HL_NOTE), bookFusionNote.note,
+                                               bookfusion::kMaxEditableNoteBytes, InputType::Text);
+  if (!keyboard) {
+    LOG_ERR("BFHL", "OOM: note keyboard");
+    requestUpdate();
+    return;
+  }
+  const bookfusion::ClippingNote target = bookFusionNote;
+  startActivityForResult(std::move(keyboard), [this, target](const ActivityResult& result) {
+    const auto* keyboardResult = result.isCancelled ? nullptr : std::get_if<KeyboardResult>(&result.data);
+    if (keyboardResult && !bookfusion::saveClippingNote(target, keyboardResult->text)) {
+      LOG_ERR("BFHL", "Note not saved");
+    }
+    if (detailMode && selectedIndex >= 0) {
+      bookfusion::readClippingNote(CLIPPINGS, static_cast<size_t>(selectedIndex), bookFusionNote);
+      detailLayoutWidth = 0;  // lay the detail out again with the new note
+      rebuildDetailLayoutIfNeeded();
+    }
+    requestUpdate();
+  });
+}
+#endif  // CROSSINK_BOOKFUSION

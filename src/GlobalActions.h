@@ -5,6 +5,7 @@
 #include <HalGPIO.h>
 
 #include "CrossPointSettings.h"
+#include "bookfusion/BookFusionConfig.h"
 #include "util/QuickLockTrigger.h"
 
 // X4's vendor FULL waveform visibly inverts the whole panel several times.
@@ -39,6 +40,11 @@ inline bool isPowerButtonActionAvailableOutsideReader(const CrossPointSettings::
     case CrossPointSettings::SHORT_PWRBTN::HOME_READER:
     case CrossPointSettings::SHORT_PWRBTN::BACK_HOME:
       return true;
+#if CROSSINK_BOOKFUSION
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC:
+    case CrossPointSettings::SHORT_PWRBTN::BOOKFUSION_SYNC_SLEEP:
+      return true;
+#endif
     case CrossPointSettings::SHORT_PWRBTN::IGNORE:
     case CrossPointSettings::SHORT_PWRBTN::PAGE_TURN:
     case CrossPointSettings::SHORT_PWRBTN::TOGGLE_FONT:

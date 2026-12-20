@@ -1,0 +1,36 @@
+{
+  "unmatched": "fail",
+  "routes": [
+    {
+      "id": "get",
+      "method": "GET",
+      "url": "https://www.bookfusion.com/api/user/books/101/reading_position",
+      "request_headers": {
+        "Authorization": "Bearer test-token",
+        "Accept": "application/json; api_version=10"
+      },
+      "status": 200,
+      "body": {
+        "chapter_index": 4,
+        "page_position_in_book": 0.6577286646252164,
+        "percentage": 65.77,
+        "cfi": "epubcfi(/6/10!/4/52/1:79)",
+        "updated_at": "2026-12-17T15:47:33Z"
+      }
+    },
+    {
+      "id": "post",
+      "method": "POST",
+      "url": "https://www.bookfusion.com/api/user/books/101/reading_position",
+      "request_headers": {
+        "Authorization": "Bearer test-token",
+        "Accept": "application/json; api_version=10",
+        "Content-Type": "application/json"
+      },
+      "status": 200,
+      "body": {
+        "updated_at": "2026-12-17T16:00:00Z"
+      }
+    }
+  ]
+}

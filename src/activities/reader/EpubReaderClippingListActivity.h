@@ -11,6 +11,9 @@
 #include "ClippingStore.h"
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionClippingNotes.h"
+#endif
 
 class EpubReaderClippingListActivity final : public Activity {
  public:
@@ -56,4 +59,10 @@ class EpubReaderClippingListActivity final : public Activity {
   void rebuildDetailLayoutIfNeeded();
   void showClippingActionMenu(bool ignoreInitialConfirmRelease);
   void renderDetail();
+#if CROSSINK_BOOKFUSION
+  // BookFusion note of the selected clipping: shown under its text, edited from the clipping menu.
+  bookfusion::ClippingNote bookFusionNote;
+  void appendBookFusionNoteLines(int textWidth);
+  void editBookFusionNote();
+#endif
 };

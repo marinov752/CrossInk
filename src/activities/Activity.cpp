@@ -5,10 +5,18 @@
 #include "FilenameFontSystem.h"
 #include "GlobalActions.h"
 #include "KOReaderCredentialStore.h"
+#include "bookfusion/BookFusionConfig.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHooks.h"
+#endif
 #include "reader/EpubReaderMenuModel.h"
 
 void Activity::onEnter() {
   LOG_DBG("ACT", "Entering activity: %s", name.c_str());
+#if CROSSINK_BOOKFUSION
+  // ESP-NOW and hotspot screens take the radio: stop a sync job first.
+  bookfusion::onActivityEnter(name.c_str());
+#endif
   // Load on the main task before the screen measures or renders translated
   // labels. The service is cache-first and refuses loads during SD handoff.
   filenameFontSystem.ensureLoaded(renderer);
@@ -39,6 +47,10 @@ void Activity::finishAfterBackPress() {
 void Activity::finish() { activityManager.popActivity(); }
 
 bool Activity::handleFrontlightPanelResult(const FrontlightPanelResult& result) {
+#if CROSSINK_BOOKFUSION
+  // Outside the EPUB reader: deliver every pending push (no book needed).
+  if (result.action == FrontlightPanelAction::BookFusionSync) return bookfusion::syncNowOutsideReader();
+#endif
   if (result.bookPath.empty() || result.action == FrontlightPanelAction::None) return false;
   if (result.action != FrontlightPanelAction::SyncProgress &&
       result.action != FrontlightPanelAction::NearbyPositionSync &&

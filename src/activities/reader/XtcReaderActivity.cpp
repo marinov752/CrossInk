@@ -22,6 +22,10 @@
 #include "BookStatsTracking.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "bookfusion/BookFusionConfig.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionHooks.h"
+#endif
 #include "EpubReaderPercentSelectionActivity.h"
 #include "GlobalActions.h"
 #include "MappedInputManager.h"
@@ -1088,6 +1092,9 @@ void XtcReaderActivity::onReaderMenuConfirm(const int action) {
 }
 
 bool XtcReaderActivity::handleFrontlightPanelResult(const FrontlightPanelResult& result) {
+#if CROSSINK_BOOKFUSION
+  if (result.action == FrontlightPanelAction::BookFusionSync) return bookfusion::syncNowOutsideReader();
+#endif
   if (result.action != FrontlightPanelAction::SendNearbyBook || !xtc) return false;
   saveProgress(currentPage);
   return activityManager.goToNearbyBookSend(xtc->getPath(), true);

@@ -1122,6 +1122,11 @@ void ChapterHtmlSlimParser::recordPartWordSourceGap(const uint32_t length) {
 
 // flush the contents of partWordBuffer to currentTextBlock
 void ChapterHtmlSlimParser::flushPartWordBuffer() {
+#if CROSSINK_BOOKFUSION
+  // Shadows the member for this function only: a word of injected alt text
+  // gets no source range, as synthetic text does upstream.
+  const bool syntheticCharacterData = this->syntheticCharacterData || bookFusionNoSourceText;
+#endif
   if (lowMemoryAbort) {
     partWordBufferIndex = 0;
     partWordSourceGaps.clear();
@@ -2767,10 +2772,20 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     }
     const char* altAttr = getAttribute(atts, "alt");
     if (altAttr && altAttr[0] != '\0') {
+#if CROSSINK_BOOKFUSION
+      // Injected text is not chapter source text: keep sourceTextOffset (word
+      // SourceRanges) equal to the BookFusion position walker's offsets.
+      // Visible and reference offsets still count it, as upstream does.
+      self->bookFusionNoSourceText = true;
+#endif
       self->characterData(userData, altAttr, strlen(altAttr));
       if (self->partWordBufferIndex > 0) {
         self->flushPartWordBuffer();
       }
+#if CROSSINK_BOOKFUSION
+      // Reset only after the flush: flushPartWordBuffer() reads the flag.
+      self->bookFusionNoSourceText = false;
+#endif
       self->nextWordContinues = false;
     }
     self->skipCurrentElement();
@@ -3197,7 +3212,18 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         self->italicUntilDepth = std::min(self->italicUntilDepth, self->depth);
         self->pushCssAncestor(self->depth, name, classAttr, idAttr);
         self->depth += 1;
+#if CROSSINK_BOOKFUSION
+        // "[Image: alt]" is injected, not chapter source text (see the table-cell case).
+        self->bookFusionNoSourceText = true;
+#endif
         self->characterData(userData, alt.c_str(), alt.length());
+#if CROSSINK_BOOKFUSION
+        // The last word is still buffered: flush it while it is marked.
+        if (self->partWordBufferIndex > 0) {
+          self->flushPartWordBuffer();
+        }
+        self->bookFusionNoSourceText = false;
+#endif
         self->skipDescendantsOfCurrentElement();
         return;
       }
@@ -3771,7 +3797,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
 void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char* s, const int len) {
   auto* self = static_cast<ChapterHtmlSlimParser*>(userData);
   const uint32_t callbackSourceOffset = self->sourceTextOffset;
+#if CROSSINK_BOOKFUSION
+  const bool countSourceOffsets =
+      !self->syntheticCharacterData && !self->bookFusionNoSourceText && self->sourceExcludedUntilDepth >= self->depth;
+#else
   const bool countSourceOffsets = !self->syntheticCharacterData && self->sourceExcludedUntilDepth >= self->depth;
+#endif
   if (countSourceOffsets) {
     const auto* ptr = reinterpret_cast<const unsigned char*>(s);
     const auto* const end = ptr + len;
