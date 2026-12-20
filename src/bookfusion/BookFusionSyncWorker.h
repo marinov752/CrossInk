@@ -4,8 +4,13 @@
 // (DESIGN.md §5.3). A job carries everything the network half needs (token
 // copy, Wi-Fi credential copy, BookState snapshots); the worker brings Wi-Fi
 // up, sends the requests, parses the replies (pure JSON) and tears Wi-Fi down
-// again. It never touches the SD card, the Epub or the renderer: the main task
-// applies the results (policy apply*, bookstate::save, store updates).
+// again. It never touches the Epub or the renderer, and the position jobs do
+// not touch the SD card: the main task applies the results (policy apply*,
+// bookstate::save, store updates). The highlights stage (hlsync::runNet) does
+// use the SD card, only under /.crosspoint/bookfusion-hl: it streams the
+// highlight list reply to the book's .lst file, reads it back while parsing,
+// and removes it when the download failed or the list is not kept (never
+// after a stop, when the main task may own the card).
 
 #include "BookFusionConfig.h"
 
