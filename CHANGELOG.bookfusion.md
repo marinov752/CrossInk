@@ -118,10 +118,13 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   the delivery before sleep keeps its time limit); if none arrives, nothing is sent and the next sync tries again.
 - File Transfer (the web file manager, WebDAV and plugin pages) no longer hands out a plugin's `token.json`, the
   plain-text sign-in of the BookFusion plugin. Before, anyone on the same Wi-Fi could download it while File
-  Transfer was on. The plugin itself and "Use BookFusion plugin sign-in" keep working.
+  Transfer was on. The plugin's sync and "Use BookFusion plugin sign-in" keep working. Known effect: the
+  plugin's page in File Transfer asks for that file to see whether it is signed in, so it now always shows "Not
+  signed in" (as it already did with the default settings); signing in again there is not needed.
 - All BookFusion folders on the card (`/.crosspoint/bookfusion`, `bookfusion-hl`, `bookfusion-recovery`) are closed
   to File Transfer and to plugins, also with "Show hidden files" on. Before, only the sign-in file was; a device on
-  the same Wi-Fi could read note text or change the sync records. `bookfusion/sync.log` stays readable.
+  the same Wi-Fi could read note text or change the sync records. `bookfusion/sync.log` stays readable. Builds for
+  other devices (without BookFusion) keep protecting only the sign-in file, as before.
 - Sign out now also deletes the highlight sync records and the recovery file with note text. The confirmation says
   that positions and notes not sent yet are removed from the device. If some files cannot be deleted, the Last
   sync line says so (the sign-in itself is removed first in every case).

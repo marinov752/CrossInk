@@ -12,12 +12,19 @@
 // key, so the files must stay on the device. Mirrors the getFilePath() of
 // WifiCredentialStore, OpdsServerStore and KOReaderCredentialStore. Prefix
 // match, so the stores' temp/backup siblings are covered too.
-// CrossInk fork: "/.crosspoint/bookfusion" is a prefix on purpose. It covers the
+// CrossInk fork (X4 Pro builds only; other targets keep the one store file,
+// bookfusion.json): "/.crosspoint/bookfusion" is a prefix on purpose. It covers the
 // sign-in store (bookfusion.json), the per-book states (bookfusion/), the
 // highlight maps (bookfusion-hl/) and the recovery file with note text
 // (bookfusion-recovery/): a network client that could rewrite a map could make
 // the next sync delete highlights on BookFusion.
 namespace protectedpaths {
+
+#if CROSSINK_BOOKFUSION
+inline constexpr const char* BOOKFUSION_FILES = "/.crosspoint/bookfusion";
+#else
+inline constexpr const char* BOOKFUSION_FILES = "/.crosspoint/bookfusion.json";
+#endif
 
 inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/xfer",
                                                   "/.crosspoint/usb-upload.tmp",
@@ -29,7 +36,7 @@ inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/xfer",
                                                   "/.crosspoint/settings.json",
                                                   "/.crosspoint/settings.bin",
                                                   "/.crosspoint/crossink-settings.json",
-                                                  "/.crosspoint/bookfusion"};
+                                                  BOOKFUSION_FILES};
 
 #if CROSSINK_BOOKFUSION
 // The one file under the BookFusion prefix that stays reachable: the sync log

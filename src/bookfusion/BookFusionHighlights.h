@@ -10,7 +10,7 @@
 //  - worker (runNet): the search download to the book's list file, the list scan and the POST / PATCH /
 //    DELETE requests. The list file is the only SD access of the worker.
 //
-// State (not wiped on sign-out, M9): /.crosspoint/bookfusion-hl/b<bookId>.map (atomic, SyncFiles),
+// State (deleted on sign-out): /.crosspoint/bookfusion-hl/b<bookId>.map (atomic, SyncFiles),
 // b<bookId>.rm (deletion evidence), b<bookId>.lst (search reply), pending.bin (books with push work).
 
 #include "BookFusionConfig.h"
