@@ -148,6 +148,9 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   book waits until the chapter's layout has stopped a few pages ahead) or while the reader is short on memory
   (under the 44 KB a page layout needs, or the chapter's layout already waits for memory: `skip:low_memory`, tried
   again later). Closing the book and sleeping still deliver.
+- Home looks for unsent work at most once a minute also when what is queued cannot be sent automatically (a
+  book whose highlight deliveries failed 3 times waits for its next open or a manual sync). Before, every return
+  to Home read the queue from the SD card again.
 - Automatic syncs have a time limit of 30 seconds each (the check on open, the title match, the highlights step and
   the delivery after closing a book). What was not sent stays queued for the next sync.
 - The reader no longer restarts itself when memory is fragmented after a sync (the `heap_restart` safety net is

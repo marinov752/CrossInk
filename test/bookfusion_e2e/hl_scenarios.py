@@ -879,5 +879,61 @@ def h12_note_editor(ctx):
     return res
 
 
+def h13_home_resend_paused_book(ctx):
+    """Home looks for unsent work at most once a minute, also when the only queued work cannot be sent: a
+    book whose automatic highlight deliveries are paused after 3 failures stays in pending.bin."""
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h13", "Home with queued highlight work that an automatic delivery leaves out (3 failed "
+                        "deliveries): looked at once, not on every return to Home")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    rng = span(ch[3], "Para 3.15: ", 4, 7)
+    clip = bfhl.native_clipping(3, ch[3].fw_text[rng[0]:rng[1]], TS + 70, rng[0], rng[1], "Chapter 3", 370)
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    # A: closeSync=Manual, so the new clipping is queued at exit and nothing is sent.
+    base_a = b.make_sd("h13a-queue", open_book=True, store=b.store_json(close_sync=1))
+    bfhl.write_clippings(base_a, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+    code, log, reqs, _ = b.run_sim(base_a, routes(position), ["6000:BACK", "14000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(101 in bfhl.read_pending(base_a) and not writes(hreqs(base_a)),
+           "A: the create waits in pending.bin, nothing sent", str(bfhl.read_pending(base_a)))
+
+    # B: closeSync=Automatic again and the book marked as failed 3 times. Boot on Home, then File Transfer
+    # (short power press) and Back twice: Home comes to the front three times in about 10 s.
+    base_b = b.clone_sd(base_a, "h13b-home", open_book=False)
+    crosspoint = os.path.join(base_b, "sd", ".crosspoint")
+    store_path = os.path.join(crosspoint, "bookfusion.json")
+    with open(store_path) as f:
+        store = json.load(f)
+    automatic, manual = b.store_json(), b.store_json(close_sync=1)
+    for key in automatic:
+        if manual.get(key) != automatic[key]:
+            store[key] = automatic[key]
+    b.write_json(store_path, store)
+    b.write_json(os.path.join(crosspoint, "crossink-settings.json"), {"shortPwrBtn": 13, "longPwrBtn": 0})
+    m = bfhl.read_map(base_b, 101)
+    res.ok(m is not None and m["pushFailures"] == 0, "B: the map exists with no failures yet", bfhl.map_summary(m))
+    if m is None:
+        return res
+    m["pushFailures"] = 3
+    bfhl.write_map(base_b, 101, m)
+    code, log, reqs, _ = b.run_sim(base_b, routes(position),
+                                   ["5000:POWER", "7000:BACK", "9000:POWER", "11000:BACK", "15000:QUIT"],
+                                   timeout=60, extra_env={"CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT": "12000:QUIT"})
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "B")
+    homes = b.grep(log, r"Entering activity: Home")
+    res.ok(len(homes) == 3, "B: Home came to the front 3 times in one boot", "%d: %s" % (len(homes), "; ".join(homes)))
+    looked = b.grep(log, r"Home in front: unsent work is delivered")
+    res.ok(len(looked) == 1, "B: the queued work was looked at once (not again inside a minute)",
+           "%d: %s" % (len(looked), "; ".join(looked)))
+    res.ok(not reqs and not hreqs(base_b), "B: no request: the paused book is not sent automatically",
+           "%s | %s" % ([r["method"] for r in reqs], hsummary(hreqs(base_b))))
+    after = bfhl.read_map(base_b, 101)
+    res.ok(101 in bfhl.read_pending(base_b) and after is not None and after["pushFailures"] == 3,
+           "B: the book still waits in pending.bin for its next open or a manual sync",
+           "%s %s" % (bfhl.read_pending(base_b), bfhl.map_summary(after)))
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
-                h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor]
+                h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor, h13_home_resend_paused_book]

@@ -795,12 +795,16 @@ void SyncService::startExitDelivery() {
   }
   const size_t positions = fillPendingItems(*job, policy::Trigger::Auto, true);
   if (positions + hlsync::attachPending(*job, false) == 0) {
+    // Queued work an automatic delivery leaves out (a highlight book paused after its failures, or one whose
+    // state cannot be read): as for a gate above, Home does not look again on every visit.
     finishJob();
+    noteDeliveryEnded(false);
     return;
   }
   if (!prepareCommon(*job)) {
     finishJob();
     logSkip(JobKind::Delivery, "no_credential");
+    noteDeliveryEnded(false);
     return;
   }
   job->deadlineMs = policy::jobDeadline(millis(), policy::kAutoJobDeadlineMs);

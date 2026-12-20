@@ -71,6 +71,7 @@ firmware's source codepoints and BookFusion's UTF-16 units, style and script tex
 | h10 | A highlight whose quote is not in the book: RemoteUnplaced/NotFound, counted (`u1`); on reopen no chapter pass for it; a changed updated_at makes it tried again. |
 | h11 | Settings > BookFusion shows "Highlights & notes" and the row toggles it Off; a manual reader sync that imports reports "BookFusion: synced · highlights: 1"; the Home BOOKFUSION_SYNC that sends a clipping names the highlights. |
 | h12 | Note editor: an imported note shows under its clipping (detail view); clipping menu > Note > keyboard edits it and leaving the book PATCHes it once; a note typed for a clipping waiting to be sent (closeSync=Manual) goes out with its POST from the Home BOOKFUSION_SYNC, whose status names the highlight. |
+| h13 | A book left in `pending.bin` that an automatic delivery leaves out (its map has 3 failed deliveries): Home comes to the front 3 times in one boot (File Transfer and Back, twice), the queued work is looked at once ("Home in front: unsent work is delivered" one time), no request is sent and the book keeps waiting. |
 
 Highlight requests (`/api/user/highlights*`) are answered by the mock's built-in highlight store (empty unless a
 scenario seeds `"highlights"` in its routes; see `mock_bookfusion.py` for faults and the store dump). The stage-1
