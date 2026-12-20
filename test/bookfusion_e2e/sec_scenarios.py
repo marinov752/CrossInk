@@ -257,4 +257,28 @@ def x04_clock(ctx):
     return res
 
 
-SEC_SCENARIOS = [x01_sign_out_wipe, x02_recovery_cap, x03_certificate, x04_clock]
+def x05_restored_clock(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("x05", "Clock restored after a power-off, no time service: the first BookFusion request waits "
+                        "once, briefly, for the network time and is then sent; later requests do not wait")
+    base = b.make_sd("x05-clock-restored", open_book=True)
+    code, log, reqs, _ = b.run_sim(base, position_routes(), ["4000:DOWN", "15000:BACK", "21000:QUIT"],
+                                   extra_env={"CROSSINK_SIM_BF_CLOCK_RESTORED": "1"}, timeout=60)
+    common(res, log, reqs, code)
+    waits = b.grep(log, r"Clock restored from before the power-off: waiting up to 3000 ms")
+    gave_up = b.grep(log, r"No network time yet: the certificate dates are checked against the restored clock")
+    res.ok(len(waits) == 1 and len(gave_up) == 1,
+           "one short wait (3 s of the request's 8 s), then on with the restored clock",
+           "%d waits, %d 'no network time' lines" % (len(waits), len(gave_up)))
+    gets = [r for r in reqs if r["method"] == "GET"]
+    posts = [r for r in reqs if r["method"] == "POST"]
+    res.ok(len(gets) >= 1, "the open pull is sent after the wait", "%d GETs" % len(gets))
+    res.ok(len(posts) == 1 and pending_ids(base) == [] and "pending" not in book_state(base),
+           "the page read is delivered on exit, without a second wait",
+           "%d POSTs, pending.json %s" % (len(posts), pending_ids(base)))
+    res.ok(not b.grep(log, REFUSED) and not b.grep(log, r"BookFusion request not sent"),
+           "no request is refused or dropped")
+    return res
+
+
+SEC_SCENARIOS = [x01_sign_out_wipe, x02_recovery_cap, x03_certificate, x04_clock, x05_restored_clock]

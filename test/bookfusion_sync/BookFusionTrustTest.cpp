@@ -1,6 +1,7 @@
 // Which URLs get the pinned certificate check, and the clock rule in front of it (lib/BookFusionSync/BookFusionTrust).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -94,3 +95,94 @@ TEST(BookFusionTrust, OneWaitForTheClockThenNoneForAWhile) {
   wait.noteReady();
   EXPECT_EQ(wait.budget(5001, kLong), trust::kClockWaitMs);
 }
+
+// The wait for the clock is part of the request's time limit: when the network time arrives late in the
+// wait, the connection gets only what is left, so a delivery before sleep still ends at its deadline.
+TEST(BookFusionTrust, TheClockWaitComesOffTheRequestsTimeLimit) {
+  EXPECT_EQ(trust::timeLeftAfterClockWait(8000, 0), 8000u);
+  EXPECT_EQ(trust::timeLeftAfterClockWait(3000, 2900), 100u);  // wait 2.9 s + request 0.1 s = the 3 s limit
+  EXPECT_EQ(trust::timeLeftAfterClockWait(3000, 3000), 0u);    // nothing left: do not connect
+  EXPECT_EQ(trust::timeLeftAfterClockWait(3000, 5000), 0u);
+  for (uint32_t limit : {1u, 1500u, 8000u, 30000u}) {
+    for (uint32_t waited : {0u, 1u, 1499u, 1500u, 7999u, 8000u, 40000u}) {
+      EXPECT_LE(waited + trust::timeLeftAfterClockWait(limit, waited), std::max(limit, waited));
+    }
+  }
+}
+
+// A clock restored after a power-off is old: one short wait for the network time, never more than half of
+// the request's time limit (so the request itself still has time), then on with the restored clock.
+TEST(BookFusionTrust, ARestoredClockGetsOneShortWaitForTheNetworkTime) {
+  EXPECT_EQ(trust::restoredClockWait(8000), trust::kRestoredClockWaitMs);
+  EXPECT_EQ(trust::restoredClockWait(30000), trust::kRestoredClockWaitMs);
+  EXPECT_EQ(trust::restoredClockWait(3000), 1500u);
+  EXPECT_EQ(trust::restoredClockWait(1), 0u);
+  EXPECT_EQ(trust::restoredClockWait(0), 0u);
+  EXPECT_LT(trust::kRestoredClockWaitMs, trust::kClockWaitMs);
+  // What is left for the request after the longest such wait.
+  EXPECT_EQ(trust::timeLeftAfterClockWait(8000, trust::restoredClockWait(8000)), 5000u);
+  EXPECT_GE(trust::timeLeftAfterClockWait(3000, trust::restoredClockWait(3000)), 1500u);
+}
+
+namespace {
+// The firmware's figures (src/bookfusion/BookFusionNet.h).
+constexpr trust::TlsHeapFloor kFloor{35000, 20000, 8 * 1600};
+constexpr uint32_t kVerify = trust::kPinnedVerifyHeapBytes;
+
+// The heap check as it was before certificates were verified (BookFusionNet.cpp, heapAllowsTls()).
+bool checkBeforePinning(const trust::TlsHeap& now, const bool psramPreferred) {
+  if (now.internalFree >= kFloor.free && now.internalBlock >= kFloor.block) return true;
+  if (psramPreferred) {
+    return now.internalFree + kFloor.sessionTxBytes >= kFloor.free &&
+           now.internalBlock + kFloor.sessionTxBytes >= kFloor.block && now.psramFree >= kFloor.free &&
+           now.psramBlock >= kFloor.block;
+  }
+  return false;
+}
+}  // namespace
+
+// The certificate check takes memory an unverified handshake did not: a heap that only just met the old
+// floor must not start a pinned handshake unless the extra fits somewhere.
+TEST(BookFusionTrust, HeapCheckCountsTheCertificateCheck) {
+  // Internal RAM exactly at the floor, no PSRAM: enough before, not enough with the certificate check.
+  EXPECT_TRUE(trust::heapAllowsTls({35000, 20000, 0, 0}, kFloor, false, 0));
+  EXPECT_FALSE(trust::heapAllowsTls({35000, 20000, 0, 0}, kFloor, false, kVerify));
+  EXPECT_FALSE(trust::heapAllowsTls({35000 + kVerify - 1, 40000, 0, 0}, kFloor, false, kVerify));
+  EXPECT_TRUE(trust::heapAllowsTls({35000 + kVerify, 20000, 0, 0}, kFloor, false, kVerify));
+  // ... or the extra fits in PSRAM.
+  EXPECT_TRUE(trust::heapAllowsTls({35000, 20000, 3000000, 2000000}, kFloor, false, kVerify));
+  EXPECT_TRUE(trust::heapAllowsTls({35000, 20000, kVerify, 20000}, kFloor, false, kVerify));
+  EXPECT_FALSE(trust::heapAllowsTls({35000, 20000, kVerify - 1, 20000}, kFloor, false, kVerify));
+  EXPECT_FALSE(trust::heapAllowsTls({35000, 20000, 3000000, 19999}, kFloor, false, kVerify));
+  // In a radio session TLS lives in PSRAM: it must hold the floor and the certificate check.
+  const uint32_t heavyFree = 35000 - kFloor.sessionTxBytes;
+  const uint32_t heavyBlock = 20000 - kFloor.sessionTxBytes;
+  EXPECT_TRUE(trust::heapAllowsTls({heavyFree, heavyBlock, 3000000, 2000000}, kFloor, true, kVerify));
+  EXPECT_TRUE(trust::heapAllowsTls({heavyFree, heavyBlock, 35000 + kVerify, 20000}, kFloor, true, kVerify));
+  EXPECT_FALSE(trust::heapAllowsTls({heavyFree, heavyBlock, 35000 + kVerify - 1, 20000}, kFloor, true, kVerify));
+  EXPECT_TRUE(trust::heapAllowsTls({heavyFree, heavyBlock, 35000, 20000}, kFloor, true, 0));
+  EXPECT_FALSE(trust::heapAllowsTls({heavyFree - 1, heavyBlock, 3000000, 2000000}, kFloor, true, kVerify));
+  // Below the floor outside a session: never.
+  EXPECT_FALSE(trust::heapAllowsTls({heavyFree, heavyBlock, 3000000, 2000000}, kFloor, false, kVerify));
+  // The figure itself: above the measured need (test/bookfusion_tls prints it), below the floor it is added to.
+  EXPECT_GE(kVerify, 22700u);
+  EXPECT_LE(kVerify, 35000u);
+}
+
+// Without a certificate check (pinning compiled out) the heap check answers exactly as before.
+TEST(BookFusionTrust, HeapCheckWithoutACertificateCheckIsUnchanged) {
+  const uint32_t frees[] = {0, 22199, 22200, 34999, 35000, 62999, 63000, 200000};
+  const uint32_t blocks[] = {0, 7199, 7200, 19999, 20000, 100000};
+  const uint32_t psramFrees[] = {0, 34999, 35000, 3000000};
+  const uint32_t psramBlocks[] = {0, 19999, 20000, 2000000};
+  for (const uint32_t free : frees)
+    for (const uint32_t block : blocks)
+      for (const uint32_t psramFree : psramFrees)
+        for (const uint32_t psramBlock : psramBlocks)
+          for (const bool preferred : {false, true}) {
+            const trust::TlsHeap now{free, block, psramFree, psramBlock};
+            EXPECT_EQ(trust::heapAllowsTls(now, kFloor, preferred, 0), checkBeforePinning(now, preferred))
+                << free << " " << block << " " << psramFree << " " << psramBlock << " " << preferred;
+          }
+}
+

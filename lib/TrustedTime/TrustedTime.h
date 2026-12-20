@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "BookFusionTimeConfig.h"
+
 // A monotonic floor under the system clock, for loan-expiry enforcement.
 //
 // The ESP32-C3 keeps time through deep sleep but loses it on power-off, so a
@@ -49,5 +51,12 @@ bool syncNow(uint32_t timeoutMs);
 // this boot or restored from the floor, so a backward clock step cannot undo
 // an expiry. Callers enforcing a date fail closed on 0.
 int64_t trustedNow();
+
+#if CROSSINK_BOOKFUSION
+// CrossInk fork: true from a cold boot whose clock init() restored from the persisted floor (so it is behind
+// by as long as the device was off) until a network time sync arrives. BookFusion's certificate date check
+// gives the network time a moment first while this is true.
+bool restoredClockUnconfirmed();
+#endif
 
 }  // namespace trustedtime

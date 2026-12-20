@@ -45,6 +45,63 @@ constexpr bool clockReady(const int64_t nowEpoch) { return nowEpoch >= kMinClock
 inline constexpr uint32_t kClockWaitMs = 8000;
 inline constexpr uint32_t kClockRetryMs = 60000;
 
+// Memory the TLS library takes, on top of an unverified handshake, to hold the pinned roots and check the
+// chain BookFusion sends (RSA-4096 roots, an RSA-3072 intermediate, SHA-384 signatures; the big numbers are
+// heap blocks in the device's wolfSSL build). Measured with the device's wolfSSL source and configuration
+// built for the host (32-bit): 22.6 KB at the peak, largest block 5.4 KB (test/bookfusion_tls, which fails when the
+// need grows past this figure). Not measured on the device.
+inline constexpr uint32_t kPinnedVerifyHeapBytes = 28000;
+
+// The heap check before a TLS handshake. `floor` is what an unverified handshake needs in internal RAM (free
+// bytes and largest block) and the internal bytes a radio session's static TX buffers hold.
+struct TlsHeap {
+  uint32_t internalFree = 0;
+  uint32_t internalBlock = 0;
+  uint32_t psramFree = 0;
+  uint32_t psramBlock = 0;
+};
+struct TlsHeapFloor {
+  uint32_t free = 0;
+  uint32_t block = 0;
+  uint32_t sessionTxBytes = 0;
+};
+// True when the handshake may start. `verifyBytes` is the extra need of the certificate check (0 when the
+// connection is not verified); with 0 this is the check as it was before certificates were verified.
+//  - Internal RAM meets the floor: the certificate check must fit as well, in the internal RAM above the
+//    floor or in PSRAM (malloc() on the X4 Pro takes PSRAM when internal RAM cannot serve a request, and
+//    prefers it in a radio session).
+//  - Otherwise only in a radio session whose malloc() prefers PSRAM (`psramPreferred`): TLS then takes its
+//    memory from PSRAM, which must hold the floor and the certificate check; internal RAM must meet the
+//    floor less the session's static TX buffers.
+constexpr bool heapAllowsTls(const TlsHeap& now, const TlsHeapFloor& floor, const bool psramPreferred,
+                             const uint32_t verifyBytes) {
+  if (now.internalFree >= floor.free && now.internalBlock >= floor.block) {
+    return now.internalFree - floor.free >= verifyBytes ||
+           (now.psramFree >= verifyBytes && now.psramBlock >= floor.block);
+  }
+  if (!psramPreferred) return false;
+  return now.internalFree + floor.sessionTxBytes >= floor.free &&
+         now.internalBlock + floor.sessionTxBytes >= floor.block &&
+         now.psramFree >= floor.free + verifyBytes && now.psramBlock >= floor.block;
+}
+
+// A clock that passes clockReady() can still be old: after a power-off the firmware restores the time it
+// saved before (trustedtime), which is behind by as long as the device was off. A server certificate renewed
+// meanwhile is "not valid yet" against it. So the first BookFusion request after such a start gives the
+// network time this long to arrive, and never more than half of the request's own time limit; after that it
+// goes on with the restored clock (a network without a time service must not stop the sync).
+inline constexpr uint32_t kRestoredClockWaitMs = 3000;
+constexpr uint32_t restoredClockWait(const uint32_t requestTimeoutMs) {
+  return requestTimeoutMs / 2 < kRestoredClockWaitMs ? requestTimeoutMs / 2 : kRestoredClockWaitMs;
+}
+
+// What is left of a request's time limit after it waited `waitedMs` for the clock: the wait is part of the
+// limit, so a delivery before sleep ends at its deadline whether or not the network time came. 0: do not
+// connect.
+constexpr uint32_t timeLeftAfterClockWait(const uint32_t requestTimeoutMs, const uint32_t waitedMs) {
+  return waitedMs >= requestTimeoutMs ? 0 : requestTimeoutMs - waitedMs;
+}
+
 // Wait budget bookkeeping (millis() arithmetic, wrap-safe). Not thread-safe: the caller keeps its own lock
 // or atomics.
 struct ClockWait {

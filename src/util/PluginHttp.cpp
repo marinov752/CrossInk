@@ -31,9 +31,18 @@ freeink::SecureHttpClient* openClient(freeink::SecureHttpClient* session, freein
 #if CROSSINK_BOOKFUSION
   // CrossInk fork: a BookFusion request carries the sign-in token (and note text), so that server must
   // prove who it is: pinned authorities, host name and dates, with the clock set first. Fails closed.
+  const uint32_t clockWaitStarted = millis();
   const bookfusion::tls::Setup bookFusionTrust = bookfusion::tls::prepare(url, shouldAbort, timeoutMs);
   if (bookFusionTrust == bookfusion::tls::Setup::ClockNotSet || bookFusionTrust == bookfusion::tls::Setup::Aborted)
     return nullptr;
+  if (bookFusionTrust == bookfusion::tls::Setup::Pinned) {
+    // The wait for the clock is part of the request's time limit (a delivery before sleep has a deadline).
+    timeoutMs = bookfusion::trust::timeLeftAfterClockWait(timeoutMs, millis() - clockWaitStarted);
+    if (timeoutMs == 0) {
+      LOG_ERR("PHTP", "BookFusion request not sent: its time limit ran out while waiting for the clock");
+      return nullptr;
+    }
+  }
 #endif
   // Same trust posture as every other SecureNet consumer: no CA bundle ships
   // with the transport, so verification is skipped; traffic stays encrypted.

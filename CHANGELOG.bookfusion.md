@@ -112,10 +112,19 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   and the changes wait for the next sync. If BookFusion ever moves to another certificate authority, sync stops
   until a firmware update brings the new one. This covers the sync, the highlight sync, the sign-in screens and the
   BookFusion plugin's own requests. Not covered yet: a book download that a plugin page starts from the browser
-  during File Transfer.
+  during File Transfer. Not yet run on the device: the check uses the device's own TLS library, which was tested
+  against BookFusion's certificate chain on a computer only (`test/bookfusion_tls`). If every sync fails with
+  "server unreachable" after an update, build with `-DCROSSINK_BOOKFUSION_TLS_PINNING=0` and report it.
+- The memory check before a BookFusion connection now counts what the certificate check needs (about 28 KB more,
+  normally taken from the large memory). With too little memory the sync reports low memory instead of failing
+  half-way through the connection.
 - A sync needs the clock to be set (the certificate dates are checked against it). When the clock was never set,
   the first request waits up to 8 seconds for the network time (never longer than the request itself may take, so
   the delivery before sleep keeps its time limit); if none arrives, nothing is sent and the next sync tries again.
+  The wait counts as part of the request's time: a request that waited gets only the time that is left.
+- After the device was switched off, its clock continues from the time it was switched off. The first BookFusion
+  request then waits up to 3 seconds for the network time, so a certificate BookFusion renewed in the meantime is
+  not refused as "not valid yet". Without a time service the request is sent with the old clock.
 - File Transfer (the web file manager, WebDAV and plugin pages) no longer hands out a plugin's `token.json`, the
   plain-text sign-in of the BookFusion plugin. Before, anyone on the same Wi-Fi could download it while File
   Transfer was on. The plugin's sync and "Use BookFusion plugin sign-in" keep working. Known effect: the

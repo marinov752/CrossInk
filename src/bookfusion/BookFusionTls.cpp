@@ -24,6 +24,8 @@ constexpr uint32_t CLOCK_POLL_MS = 100;
 // created at its first lock, inside a radio session (see trustedtime::init()).
 std::atomic<bool> clockWaitTimedOut{false};
 std::atomic<uint32_t> clockWaitTimedOutAtMs{0};
+// The one wait a start with a restored clock gets (trust::restoredClockWait()).
+std::atomic<bool> restoredClockWaited{false};
 
 // What the TLS library compares the certificate dates with.
 int64_t clockNow() {
@@ -32,6 +34,15 @@ int64_t clockNow() {
   if (const char* value = std::getenv("CROSSINK_SIM_BF_CLOCK_EPOCH")) return std::strtoll(value, nullptr, 10);
 #endif
   return static_cast<int64_t>(time(nullptr));
+}
+
+// True while the clock is the one saved before a power-off and no network time has confirmed it.
+bool clockOnlyRestored() {
+#ifdef SIMULATOR
+  // Simulator only: behave as after a power-off with no time service (the host clock is never "restored").
+  if (std::getenv("CROSSINK_SIM_BF_CLOCK_RESTORED")) return true;
+#endif
+  return trustedtime::restoredClockUnconfirmed();
 }
 
 #ifdef SIMULATOR
@@ -69,6 +80,24 @@ enum class Clock : uint8_t { Ready, NotSet, Aborted };
 Clock waitForClock(const std::function<bool()>& shouldAbort, const uint32_t timeoutMs) {
   if (trust::clockReady(clockNow())) {
     clockWaitTimedOut.store(false);
+    if (clockOnlyRestored() && !restoredClockWaited.exchange(true)) {
+      // The device was off: the clock is the time saved before, so a certificate renewed since would be "not
+      // valid yet". Give the network time a moment (once per start), then go on with what there is.
+      const uint32_t budget = trust::restoredClockWait(timeoutMs);
+      LOG_INF(TAG, "Clock restored from before the power-off: waiting up to %u ms for the network time",
+              static_cast<unsigned>(budget));
+      trustedtime::startSync();
+      const uint32_t started = millis();
+      bool confirmed = false;
+      while (!confirmed && static_cast<uint32_t>(millis() - started) < budget) {
+        if (shouldAbort && shouldAbort()) return Clock::Aborted;
+        delay(CLOCK_POLL_MS);
+        confirmed = !clockOnlyRestored();
+      }
+      if (!confirmed) {
+        LOG_INF(TAG, "No network time yet: the certificate dates are checked against the restored clock");
+      }
+    }
     return Clock::Ready;
   }
   trust::ClockWait wait;

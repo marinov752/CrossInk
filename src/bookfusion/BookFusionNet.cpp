@@ -28,6 +28,7 @@
 #include <sdkconfig.h>
 #endif
 
+#include "BookFusionTls.h"
 #include "WifiCredentialStore.h"
 #include "util/PluginHttp.h"
 #include "util/TaskWatchdog.h"
@@ -246,16 +247,20 @@ void noteMinimum(HeapSample& min, const HeapSample& now) {
 }
 
 bool heapAllowsTls() {
-  const uint32_t free = ESP.getFreeHeap();
-  const uint32_t block = ESP.getMaxAllocHeap();
-  if (free >= kMinFreeHeapForTls && block >= kMinMaxAllocForTls) return true;
+  trust::TlsHeap now;
+  now.internalFree = ESP.getFreeHeap();
+  now.internalBlock = ESP.getMaxAllocHeap();
+  bool psramPreferred = false;
+  uint32_t verifyBytes = tls::kVerifyHeapBytes;
 #ifndef SIMULATOR
-  if (psramPolicy.load(std::memory_order_acquire)) {
-    return free + kSessionStaticTxBytes >= kMinFreeHeapForTls && block + kSessionStaticTxBytes >= kMinMaxAllocForTls &&
-           ESP.getFreePsram() >= kMinFreeHeapForTls && ESP.getMaxAllocPsram() >= kMinMaxAllocForTls;
-  }
+  now.psramFree = ESP.getFreePsram();
+  now.psramBlock = ESP.getMaxAllocPsram();
+  psramPreferred = psramPolicy.load(std::memory_order_acquire);
+#else
+  verifyBytes = 0;  // the simulator verifies with the host's TLS library and the host's memory
 #endif
-  return false;
+  return trust::heapAllowsTls(now, {kMinFreeHeapForTls, kMinMaxAllocForTls, kSessionStaticTxBytes}, psramPreferred,
+                              verifyBytes);
 }
 
 void prepareRadio() {
