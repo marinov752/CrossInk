@@ -66,6 +66,7 @@ firmware's source codepoints and BookFusion's UTF-16 units, style and script tex
 | h16 | The book's only highlight is deleted on BookFusion (every list is empty, which counts as suspicious): four automatic opens remove nothing, the third one asks on the status line (`deleted there, sync now to remove: 1`), and a manual sync then removes the clipping after writing its recovery line; nothing is sent to BookFusion. |
 | h17 | BookFusion answers 429 with `Retry-After: 600` to a create: the delivery stops at that answer (one create request for three clippings), `sync.log` has `hl:server_busy wait=600s` and the time is kept in `bookfusion-hl/busy.bin`; a second automatic open and exit inside the wait sends nothing (`skip:server_busy`); a manual sync goes out and creates all three. |
 | h18 | `pending.bin` (the books with highlight work) is derived data. With a damaged list (bad checksum, no backup) the list is rebuilt from the `b<id>.map` files (`hl:pending_rebuilt:unreadable`) and the queued clipping is sent; with 70 books listed (the old limit was 64) the list is read whole and the last book's clipping is sent. |
+| h19 | Reading first: five highlights arrive at open while the script turns a page every 0.7 s for 11 s. The reconcile of the list waits for the page turns to stop (its `hl:pull` line comes 5 s or more after `hl:list`) and then imports all five. |
 
 Highlight requests (`/api/user/highlights*`) are answered by the mock's built-in highlight store (empty unless a
 scenario seeds `"highlights"` in its routes; see `mock_bookfusion.py` for faults and the store dump). The stage-1
@@ -161,7 +162,7 @@ The pinned simulator (`.pio/libdeps/x4-pro-simulator/simulator`) has no screen-t
 ## Files
 
 - `e2e.py`: the scenarios and their checks.
-- `hl_scenarios.py`: the stage-2 scenarios (h01-h18).
+- `hl_scenarios.py`: the stage-2 scenarios (h01-h19).
 - `bfhl.py`: the clipping store, highlight map, evidence, pending and recovery formats; the fingerprints and
   note hashes; the fixture text model (source codepoints and UTF-16 offsets, prefix and suffix).
 - `make_fixture_hl_epub.py`: the highlight fixture (`fixture-hl.epub`: a chapter with a body `<style>` and

@@ -1678,6 +1678,26 @@ TEST(BfhlSync, TheNotBeforeTimeHoldsOnlyUntilItPassesAndNeverPastTheCap) {
   EXPECT_FALSE(serverBusyAt(0, now + 120));  // no clock
 }
 
+// A-H1: a reconcile step starts only in a pause: nothing waiting to be handled, and the page up for a while.
+TEST(BfhlSync, AReconcileStepWaitsForAPauseInReading) {
+  const uint32_t shown = 100000;
+  EXPECT_FALSE(reconcileStepAllowed(false, shown, shown));                         // the page just appeared
+  EXPECT_FALSE(reconcileStepAllowed(false, shown + kReconcileIdleMs - 1, shown));  // still within a page-turn burst
+  EXPECT_TRUE(reconcileStepAllowed(false, shown + kReconcileIdleMs, shown));
+  EXPECT_TRUE(reconcileStepAllowed(false, shown + 60000, shown));
+  // A key press or a queued page turn always goes first, however long the page has been up.
+  EXPECT_FALSE(reconcileStepAllowed(true, shown + kReconcileIdleMs, shown));
+  EXPECT_FALSE(reconcileStepAllowed(true, shown + 60000, shown));
+  // Every page turn starts the wait again.
+  const uint32_t turned = shown + 60000;
+  EXPECT_FALSE(reconcileStepAllowed(false, turned + 200, turned));
+  // millis() wrapping around does not stall the reconcile or let it in early.
+  const uint32_t nearWrap = UINT32_MAX - 500;
+  EXPECT_FALSE(reconcileStepAllowed(false, nearWrap + 1000, nearWrap));  // 1000 ms later (wrapped)
+  EXPECT_TRUE(reconcileStepAllowed(false, nearWrap + 2000, nearWrap));
+  EXPECT_TRUE(reconcileStepAllowed(false, 5, 0, 0));  // no wait asked for
+}
+
 // A-M4: nothing is decided from a highlight being absent unless BookFusion's count header says the list is
 // whole: no header (or one that is not a number: -1) and a count that differs from the list, in either
 // direction, hold every create and every DELETE back.

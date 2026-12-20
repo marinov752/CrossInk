@@ -178,6 +178,11 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   opened again. Now no book is dropped, a list that cannot be read is rebuilt from the books' highlight files
   (`hl:pending_rebuilt` in `sync.log`), and a power cut between saving a change and listing the book leaves the
   book listed.
+- Page turns go before highlight sync. After a sync, the device works through the highlight list on the reader's
+  own loop, one chapter at a time, and a page turn pressed during a chapter had to wait for it. Now that work
+  starts only when no key press or page turn is waiting and the page has been on screen for 1.5 seconds, and
+  never while a page is being drawn. A chapter that has started still runs to its end, so one page turn can
+  still be late; new highlights appear a moment after you stop turning pages.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

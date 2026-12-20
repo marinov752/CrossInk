@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h18).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h19).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -1264,7 +1264,44 @@ def h18_pending_index(ctx):
     return res
 
 
+# ---- h19 -----------------------------------------------------------------------------------------------
+
+def h19_reading_first(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h19", "Page turns go before the highlight reconcile: while pages are turned every 0.7 s the "
+                        "reconcile of a fresh list waits, and it finishes (all highlights imported) once the "
+                        "reader pauses")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    items = [remote_item(9950 + n, chap, ch[chap], span(ch[chap], "Para %d.%d: " % (chap, para), 3, 7))
+             for n, (chap, para) in enumerate(((2, 12), (2, 30), (3, 10), (3, 20), (4, 8)))]
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base = b.make_sd("h19-reading-first", open_book=True)
+    # Page turns from 2.0 s to 13.2 s, then a pause; exit at 19 s.
+    turns = ["%d:DOWN" % t for t in range(2000, 13500, 700)]
+    code, log, reqs, _ = b.run_sim(base, routes(position, items), turns + ["19000:BACK", "25000:QUIT"], timeout=90)
+    common(res, log, reqs, code)
+
+    def stamp(pattern):
+        for line in synclog(base).splitlines():
+            if pattern in line and line.split(" ", 1)[0].isdigit():
+                return int(line.split(" ", 1)[0]), line
+        return None, None
+
+    t_list, line_list = stamp(" hl:list")
+    t_pull, line_pull = stamp(" hl:pull")
+    res.note("list: %s" % line_list)
+    res.note("pull: %s" % line_pull)
+    res.ok(len(clips(base)) == 5 and line_pull is not None and " i5 " in line_pull,
+           "all five highlights are imported once the reader pauses", "%d clippings; %s" % (
+               len(clips(base)), line_pull))
+    res.ok(t_list is not None and t_pull is not None and t_pull - t_list >= 5,
+           "the reconcile waited for the page turns to stop (it ended 5 s or more after its list arrived; "
+           "without the wait it ends within a second or two)",
+           "list at %s, pull at %s" % (t_list, t_pull))
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
                 h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
                 h13_unreadable_map, h14_oversize, h15_list_too_large, h16_only_highlight_deleted,
-                h17_server_busy, h18_pending_index]
+                h17_server_busy, h18_pending_index, h19_reading_first]

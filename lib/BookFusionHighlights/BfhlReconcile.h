@@ -24,6 +24,18 @@ class ChapterSource;
 
 namespace hl {
 
+// A-H1: when the reader may run one step of the sliced reconcile (a slice of the list, one chapter pass, or the
+// final apply). A step runs on the reader's own loop with the render lock, and a chapter pass streams a whole
+// spine item and cannot be cut short, so a step that starts while the user is turning pages delays that page.
+// A step starts only when no key press or queued page turn is waiting and the page on screen has been up for
+// `idleMs`; reading comes first, the reconcile fills the pauses. `pageShownAtMs` is millis() when the current
+// page was shown (unsigned arithmetic: a millis() wrap is fine).
+inline constexpr uint32_t kReconcileIdleMs = 1500;
+inline bool reconcileStepAllowed(const bool inputPending, const uint32_t nowMs, const uint32_t pageShownAtMs,
+                                 const uint32_t idleMs = kReconcileIdleMs) {
+  return !inputPending && static_cast<uint32_t>(nowMs - pageShownAtMs) >= idleMs;
+}
+
 class ChapterMap {
  public:
   virtual ~ChapterMap() = default;
