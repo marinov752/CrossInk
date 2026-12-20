@@ -1206,6 +1206,8 @@ def s19_stalled_jump(ctx):
     res = Result("s19", "A jump whose layout stalls short of the target stays open: the stalled page is not "
                         "recorded, closing there pushes nothing, and the next open finishes the jump")
     res_b = Result("s19b", "A page turn after a stalled jump ends it: the page read on to is pushed")
+    res_c = Result("s19c", "A page turn after a stalled jump ends it on the SD card at once: after a session "
+                           "that ends with no close, the next open does not jump back and its page is pushed")
     stall_env = {"CROSSINK_SIM_BF_JUMP_STALL_PAGES": "3"}
 
     def stalled_page(log):
@@ -1305,7 +1307,52 @@ def s19_stalled_jump(ctx):
     res_b.ok(bool(posts) and st.get("syncedCfi") == posts[-1]["json"]["cfi"] and not st.get("landPending") and
              not st.get("pending"), "final state: the pushed page is agreed, no landPending, nothing pending",
              json.dumps(st))
-    return [res, res_b]
+
+    # --- s19c: stall, the user reads on, then the session ends with no close (crash, power loss, restart) ----
+    # The simulator quits inside the reader: no capture runs. The page turn alone must end the open jump on
+    # the SD card, or the next open goes back to the BookFusion position and drops the pages read since.
+    base = b.make_sd("s19c-stalled-jump-read-on", open_book=True)
+    turns = ["%d:DOWN" % t for t in (30000, 32000, 34000, 36000, 38000, 40000)]
+    code, log, reqs, snaps = b.run_sim(base, r, turns + ["43000:QUIT"], timeout=120, extra_env=stall_env,
+                                       watch=[BOOK_JSON])
+    for line in req_summary(reqs):
+        res_c.note(line)
+    where = stalled_page(log)
+    res_c.ok(len(b.grep(log, r"Jump refine stopped")) == 1 and where is not None and where[0] == 4 and
+             not b.grep(log, r"Jump landed"), "the jump stalled in chapter 4 and was not recorded as landed",
+             "; ".join(jumps(log)))
+    res_c.ok([(q["method"], q["route"]) for q in reqs] == [("GET", "get")],
+             "the session ended inside the reader: nothing was captured or sent (the open GET only)",
+             "; ".join(req_summary(reqs)))
+    res_c.ok(len(b.grep(log, r"Stalled jump ended by a page turn")) == 1,
+             "the first page turn after the stall ended the open jump, once",
+             "; ".join(b.grep(log, r"Stalled jump ended")))
+    st = state(base)
+    res_c.ok(st.get("syncedCfi") == target["cfi"] and not st.get("landPending") and not st.get("pending") and
+             not st.get("syncedLocalCfi"),
+             "saved before the session ended: landPending cleared, the stalled page not recorded",
+             json.dumps(st))
+
+    b.wait_pull_rate_limit(base)
+    base2 = b.clone_sd(base, "s19c-stalled-jump-read-on-reopen", open_book=True)
+    code2, log2, reqs2, _ = b.run_sim(base2, r, ["9000:BACK", "17000:QUIT"])
+    common_checks(res_c, log2, reqs2, code2)
+    for line in req_summary(reqs2):
+        res_c.note("reopen: " + line)
+    res_c.ok(not jumps(log2), "reopen: BookFusion does not move the reader (no jump back to its position)",
+             "; ".join(jumps(log2)))
+    posts = [q for q in reqs2 if q["method"] == "POST"]
+    pushed = book.decode([posts[0]["json"]["cfi"]])[0] if len(posts) == 1 and posts[0].get("json") else None
+    # Which page that is belongs to the reader: its own progress file is saved with a delay, so a session
+    # that ends with no close can reopen some pages back.
+    res_c.ok(pushed is not None and pushed.get("spineIndex") == 4,
+             "reopen: closing sends the page the reader reopened on (chapter 4), as after any page turn",
+             json.dumps(pushed) if pushed else "; ".join(req_summary(posts)))
+    st2 = state(base2)
+    res_c.ok(bool(posts) and st2.get("syncedCfi") == posts[-1]["json"]["cfi"] and not st2.get("landPending") and
+             not st2.get("pending"), "reopen: the pushed page is agreed, no landPending, nothing pending",
+             json.dumps(st2))
+    return [res, res_b, res_c]
 
 
 def s20_resend_unsent(ctx):

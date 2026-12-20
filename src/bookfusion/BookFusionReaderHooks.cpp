@@ -680,6 +680,20 @@ bool EpubReaderActivity::bookFusionLoop() {
     // jump (bookFusionReland()), wait until it has landed.
     if (book->jumpRefinePending || book->landPending) return false;
   }
+  if (book->stateReady && book->state.landPending && book->openSpine >= 0) {
+    // A jump kept open (its layout stalled, or the agreed position did not decode on this open) and a page
+    // turned since: the user reads on from here. Ended on the SD card now, not only by the capture on close:
+    // a session cut short later would send the next open back to the agreed position, off the pages read
+    // since.
+    RenderLock lock(*this, RenderLock::Mode::Try);
+    if (lock.ownsLock() && section && !pendingRelayoutReposition &&
+        (currentSpineIndex != book->openSpine || section->currentPage != book->openPage)) {
+      LOG_INF(TAG, "Stalled jump ended by a page turn: spine=%d page=%d", currentSpineIndex, section->currentPage);
+      if (policy::noteJumpLanded(book->state, nullptr) && !sync.saveBookState()) {
+        LOG_ERR(TAG, "Ended jump not saved: the capture on close ends it");
+      }
+    }
+  }
   // A layout stopped this open's sync: nothing starts again until the page turns have stopped.
   if (bookFusionQuietWait(*book)) return false;
   if (book->manualRetry && !sync.readerJobPending() && !sync.layoutActive()) {

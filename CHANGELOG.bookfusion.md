@@ -133,7 +133,9 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   made no progress for 20 seconds, the page shown was recorded as the place of the BookFusion position, so the
   book stayed a few pages early and never corrected itself. Now the jump stays open: closing the book on that
   page sends nothing and the next open goes to the BookFusion position again. Turning a page ends it, and the
-  page read on to is sent as usual.
+  page read on to is sent as usual. The page turn ends it on the SD card at once, so a reader that stops
+  without closing the book (a crash, a restart, an empty battery) no longer goes back to the BookFusion position
+  on the next open after you read on.
 - Reading comes first. Turning to a page that is not laid out yet (a new chapter, or past the pages laid out so
   far) while BookFusion had Wi-Fi on could leave the layout short of memory: the page froze, a loading message
   appeared, the reader restarted and that sync was lost. Now the layout stops the sync at once, Wi-Fi goes off
