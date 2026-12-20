@@ -27,7 +27,7 @@ extern uint32_t testHyphenationIdentity;
 extern std::vector<BookMetadataCache::TocEntry> testTocEntries;
 
 namespace {
-constexpr uint8_t kPartialVersion = 0xB9;  // SECTION_FILE_PARTIAL_VERSION of the fork
+constexpr uint8_t kPartialVersion = 0xE7;  // SECTION_FILE_PARTIAL_VERSION (upstream value; the fork has its own magic)
 const char* const kMarker = "/cache/layout/0/0.bin.noimg";
 
 struct Harness {
