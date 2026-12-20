@@ -110,10 +110,12 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   date. Before, the connection was encrypted but accepted any certificate, so a fake Wi-Fi hotspot could read the
   sign-in and the notes. A connection that fails the check sends nothing: the sync fails like "server unreachable"
   and the changes wait for the next sync. If BookFusion ever moves to another certificate authority, sync stops
-  until a firmware update brings the new one.
+  until a firmware update brings the new one. This covers the sync, the highlight sync, the sign-in screens and the
+  BookFusion plugin's own requests. Not covered yet: a book download that a plugin page starts from the browser
+  during File Transfer.
 - A sync needs the clock to be set (the certificate dates are checked against it). When the clock was never set,
-  the first request waits up to 8 seconds for the network time; if none arrives, nothing is sent and the next sync
-  tries again.
+  the first request waits up to 8 seconds for the network time (never longer than the request itself may take, so
+  the delivery before sleep keeps its time limit); if none arrives, nothing is sent and the next sync tries again.
 - File Transfer (the web file manager, WebDAV and plugin pages) no longer hands out a plugin's `token.json`, the
   plain-text sign-in of the BookFusion plugin. Before, anyone on the same Wi-Fi could download it while File
   Transfer was on. The plugin itself and "Use BookFusion plugin sign-in" keep working.

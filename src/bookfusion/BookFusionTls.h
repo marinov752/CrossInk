@@ -34,9 +34,10 @@ enum class Setup : uint8_t {
 };
 
 // Call before connecting to `url`. For a BookFusion URL this first makes sure the clock is set (the
-// certificate dates are checked against it): it waits up to trust::kClockWaitMs for the network time,
-// polling `shouldAbort`, and does not wait again for trust::kClockRetryMs after a wait ran out.
-Setup prepare(const std::string& url, const std::function<bool()>& shouldAbort);
+// certificate dates are checked against it): it waits up to trust::kClockWaitMs for the network time, and
+// never longer than the request's own `timeoutMs` (a delivery before sleep has a short one), polling
+// `shouldAbort`, and does not wait again for trust::kClockRetryMs after a wait ran out.
+Setup prepare(const std::string& url, const std::function<bool()>& shouldAbort, uint32_t timeoutMs);
 
 // Makes `http` verify the server: the chain must end in a pinned root, and the TLS client then also checks
 // the host name and the dates. Replaces a setInsecure() made before.

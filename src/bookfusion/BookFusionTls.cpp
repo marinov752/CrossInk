@@ -66,7 +66,7 @@ const char* roots() {
 
 enum class Clock : uint8_t { Ready, NotSet, Aborted };
 
-Clock waitForClock(const std::function<bool()>& shouldAbort) {
+Clock waitForClock(const std::function<bool()>& shouldAbort, const uint32_t timeoutMs) {
   if (trust::clockReady(clockNow())) {
     clockWaitTimedOut.store(false);
     return Clock::Ready;
@@ -74,7 +74,7 @@ Clock waitForClock(const std::function<bool()>& shouldAbort) {
   trust::ClockWait wait;
   wait.timedOut = clockWaitTimedOut.load();
   wait.timedOutAtMs = clockWaitTimedOutAtMs.load();
-  const uint32_t budget = wait.budget(millis());
+  const uint32_t budget = wait.budget(millis(), timeoutMs);
   if (budget > 0) {
     LOG_INF(TAG, "Clock not set: waiting up to %u ms for the network time", static_cast<unsigned>(budget));
     trustedtime::startSync();  // no-op while it is running (every Wi-Fi connect starts it)
@@ -99,10 +99,10 @@ Clock waitForClock(const std::function<bool()>& shouldAbort) {
 
 }  // namespace
 
-Setup prepare(const std::string& url, const std::function<bool()>& shouldAbort) {
+Setup prepare(const std::string& url, const std::function<bool()>& shouldAbort, const uint32_t timeoutMs) {
 #if CROSSINK_BOOKFUSION_TLS_PINNING
   if (!trust::isPinnedUrl(url.c_str())) return Setup::NotBookFusion;
-  switch (waitForClock(shouldAbort)) {
+  switch (waitForClock(shouldAbort, timeoutMs)) {
     case Clock::Aborted:
       return Setup::Aborted;
     case Clock::NotSet:
@@ -114,6 +114,7 @@ Setup prepare(const std::string& url, const std::function<bool()>& shouldAbort) 
 #else
   (void)url;
   (void)shouldAbort;
+  (void)timeoutMs;
   return Setup::NotBookFusion;
 #endif
 }

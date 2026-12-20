@@ -51,10 +51,12 @@ struct ClockWait {
   bool timedOut = false;
   uint32_t timedOutAtMs = 0;
 
-  // Milliseconds a request starting at `nowMs` may wait for the clock (0: fail at once).
-  uint32_t budget(const uint32_t nowMs) const {
+  // Milliseconds a request starting at `nowMs` may wait for the clock (0: fail at once). Never longer than
+  // the request's own time limit `requestTimeoutMs`: a delivery before sleep has only what is left of its
+  // deadline, and the clock wait must not run past it.
+  uint32_t budget(const uint32_t nowMs, const uint32_t requestTimeoutMs) const {
     if (timedOut && static_cast<uint32_t>(nowMs - timedOutAtMs) < kClockRetryMs) return 0;
-    return kClockWaitMs;
+    return requestTimeoutMs < kClockWaitMs ? requestTimeoutMs : kClockWaitMs;
   }
   void noteTimeout(const uint32_t nowMs) {
     timedOut = true;

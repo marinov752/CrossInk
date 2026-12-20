@@ -75,18 +75,22 @@ TEST(BookFusionTrust, ClockMustBeSetBeforeTheFirstRequest) {
 }
 
 TEST(BookFusionTrust, OneWaitForTheClockThenNoneForAWhile) {
+  constexpr uint32_t kLong = 30000;  // an ordinary request time limit
   trust::ClockWait wait;
-  EXPECT_EQ(wait.budget(1000), trust::kClockWaitMs);
+  EXPECT_EQ(wait.budget(1000, kLong), trust::kClockWaitMs);
   wait.noteTimeout(9000);
-  EXPECT_EQ(wait.budget(9000), 0u);
-  EXPECT_EQ(wait.budget(9000 + trust::kClockRetryMs - 1), 0u);
-  EXPECT_EQ(wait.budget(9000 + trust::kClockRetryMs), trust::kClockWaitMs);
+  EXPECT_EQ(wait.budget(9000, kLong), 0u);
+  EXPECT_EQ(wait.budget(9000 + trust::kClockRetryMs - 1, kLong), 0u);
+  EXPECT_EQ(wait.budget(9000 + trust::kClockRetryMs, kLong), trust::kClockWaitMs);
   // millis() wraps after 49 days.
   wait.noteTimeout(0xFFFFFF00u);
-  EXPECT_EQ(wait.budget(0x00000010u), 0u);
-  EXPECT_EQ(wait.budget(0xFFFFFF00u + trust::kClockRetryMs), trust::kClockWaitMs);
+  EXPECT_EQ(wait.budget(0x00000010u, kLong), 0u);
+  EXPECT_EQ(wait.budget(0xFFFFFF00u + trust::kClockRetryMs, kLong), trust::kClockWaitMs);
+  // A request with less time than the clock wait (a delivery before sleep) waits only that long.
+  EXPECT_EQ(wait.budget(0xFFFFFF00u + trust::kClockRetryMs, 1500), 1500u);
+  EXPECT_EQ(wait.budget(0xFFFFFF00u + trust::kClockRetryMs, 0), 0u);
   // Once the clock was seen ready, a later loss waits again.
   wait.noteTimeout(5000);
   wait.noteReady();
-  EXPECT_EQ(wait.budget(5001), trust::kClockWaitMs);
+  EXPECT_EQ(wait.budget(5001, kLong), trust::kClockWaitMs);
 }

@@ -31,7 +31,7 @@ freeink::SecureHttpClient* openClient(freeink::SecureHttpClient* session, freein
 #if CROSSINK_BOOKFUSION
   // CrossInk fork: a BookFusion request carries the sign-in token (and note text), so that server must
   // prove who it is: pinned authorities, host name and dates, with the clock set first. Fails closed.
-  const bookfusion::tls::Setup bookFusionTrust = bookfusion::tls::prepare(url, shouldAbort);
+  const bookfusion::tls::Setup bookFusionTrust = bookfusion::tls::prepare(url, shouldAbort, timeoutMs);
   if (bookFusionTrust == bookfusion::tls::Setup::ClockNotSet || bookFusionTrust == bookfusion::tls::Setup::Aborted)
     return nullptr;
 #endif
