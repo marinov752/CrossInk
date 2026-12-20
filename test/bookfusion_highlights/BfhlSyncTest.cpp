@@ -2135,6 +2135,57 @@ TEST(BfhlSync, ANoteInConflictIsReadOnlyAndNeverOverwritesBookFusion) {
   EXPECT_EQ(w.server[0].note, "short note typed here\n[BookFusion] shortened there");
 }
 
+// Review finding (2026-12-20, second pass): the conflict mark ends when both sides hold the same note again,
+// not only when a pull or a merge replaces the device note. Otherwise the note stays read-only for good.
+TEST(BfhlSync, ANoteConflictEndsWhenBookFusionTakesTheDeviceNote) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "base", ""});
+  w.reconcile();
+  w.setLocalNote(0, "short note typed here");
+  w.server[0].note = std::string(4090, 'p');
+  ++w.server[0].updated;
+  w.reconcile();
+  ASSERT_TRUE(w.entry(0).has(kFlagNoteConflict));
+  ASSERT_FALSE(noteAccess(w.map, w.entry(0), 280).editable);
+  // Settled on BookFusion with the very text the device holds.
+  w.server[0].note = "short note typed here";
+  ++w.server[0].updated;
+  w.reconcile();
+  EXPECT_FALSE(w.entry(0).has(kFlagNoteConflict));
+  EXPECT_TRUE(noteAccess(w.map, w.entry(0), 280).editable);
+  EXPECT_FALSE(w.map.hasPushWork());
+  // The next edit on the device is an ordinary one.
+  w.setLocalNote(0, "edited after the conflict");
+  w.push();
+  EXPECT_EQ(w.server[0].note, "edited after the conflict");
+}
+
+// The same when the highlight in conflict is deleted on BookFusion: the device note wins, the highlight is
+// created again with it, and nothing is left to settle.
+TEST(BfhlSync, ANoteConflictEndsWhenTheHighlightIsCreatedAgainWithTheDeviceNote) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "base", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});  // keeps the list from looking suspicious
+  w.reconcile();
+  w.setLocalNote(0, "short note typed here");
+  w.server[0].note = std::string(4090, 'p');
+  ++w.server[0].updated;
+  w.reconcile();
+  ASSERT_TRUE(w.entry(0).has(kFlagNoteConflict));
+  w.server.erase(w.server.begin());
+  w.reconcile();
+  w.reconcile();       // the second list without it: the edit wins
+  w.reconcile(false);  // anchors the create
+  w.push();
+  w.reconcile();
+  ASSERT_EQ(w.server.size(), 2u);
+  EXPECT_EQ(w.server[1].note, "short note typed here");
+  EXPECT_EQ(w.entry(0).state, PairState::Paired);
+  EXPECT_FALSE(w.entry(0).has(kFlagNoteConflict));
+  EXPECT_TRUE(noteAccess(w.map, w.entry(0), 280).editable);
+  EXPECT_FALSE(w.map.hasPushWork());
+}
+
 // B-H5: a deletion made on the device that has not reached BookFusion yet. One list without the highlight
 // (an empty or stale reply) used to forget the deletion; the next good list then brought the highlight back.
 TEST(BfhlSync, OneEmptyListDoesNotCancelAPendingDeleteAtOpen) {

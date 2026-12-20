@@ -584,6 +584,7 @@ void Reconciler::pairEntry(MapEntry& entry, const RemoteRec& remote, TextSource&
     if (local == remote.noteHash) {
       entry.baseNote = local;
       entry.set(kFlagNoteSent, false);
+      entry.set(kFlagNoteConflict, false);  // both sides hold the same note: nothing is left to settle
     } else if (local == 0) {
       pull = true;
     } else if (remote.noteHash == 0) {
@@ -601,6 +602,7 @@ void Reconciler::pairEntry(MapEntry& entry, const RemoteRec& remote, TextSource&
       if (local == remote.noteHash) {
         entry.baseNote = local;
         entry.set(kFlagNoteSent, false);
+        entry.set(kFlagNoteConflict, false);  // both sides hold the same note: nothing is left to settle
       } else {
         mergeNotes(entry, remote, texts, false);
       }
@@ -1265,6 +1267,7 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           e.set(kFlagAwaitList, false);
           e.set(kFlagNoteSent, false);
           e.set(kFlagNoteRejected, false);
+          e.set(kFlagNoteConflict, false);  // the note it clashed with went with the highlight
           continue;
         }
         if (options_.askFirst && !options_.manual) {
