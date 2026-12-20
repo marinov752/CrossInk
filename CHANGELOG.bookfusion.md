@@ -170,3 +170,4 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   reserved numbers. Shortcuts you already set are moved over once when the settings are loaded.
 - The support information export shows the version of a release of this fork (for example 2.0.0.1) instead of
   "unknown".
+- The highlight line in `sync.log` (`hl:push ...`) is no longer cut short when the counts are large.

@@ -173,6 +173,73 @@ class ReleaseVersionTest(unittest.TestCase):
         self.assertIn("::error::", bad.stderr)
 
 
+class GateTest(unittest.TestCase):
+    """A-L1 / B-L6: one definition of CROSSINK_BOOKFUSION, reached by the three config headers."""
+
+    HEADERS = ("src/bookfusion/BookFusionConfig.h", "lib/Epub/Epub/BookFusionLayoutConfig.h",
+               "lib/TrustedTime/BookFusionTimeConfig.h")
+    SOURCE_DIRS = ("src", "lib", "include")
+
+    def test_the_gate_is_defined_in_one_file(self):
+        defining = []
+        for top in self.SOURCE_DIRS:
+            for folder, _, files in os.walk(os.path.join(ROOT, top)):
+                for name in files:
+                    if not name.endswith((".h", ".hpp", ".cpp", ".c")):
+                        continue
+                    path = os.path.join(folder, name)
+                    with open(path, encoding="utf-8", errors="replace") as handle:
+                        if re.search(r"^\s*#\s*define\s+CROSSINK_BOOKFUSION\b", handle.read(), re.M):
+                            defining.append(os.path.relpath(path, ROOT))
+        self.assertEqual(defining, ["include/BookFusionGate.h"])
+
+    def gate_value(self, header, *flags):
+        """The value of CROSSINK_BOOKFUSION after including `header` alone (warnings are errors)."""
+        for value in (0, 1):
+            source = '#include "%s"\nstatic_assert(CROSSINK_BOOKFUSION == %d);\n' % (
+                os.path.join(ROOT, header), value)
+            ok, stderr = compiles(source, "-Wall", "-Wextra", "-Werror", *flags)
+            if ok:
+                return value
+        self.fail("%s with %s: %s" % (header, flags, stderr))
+
+    def test_every_header_gives_the_same_answer(self):
+        cases = (((), 0), (("-DFREEINK_DEVICE_X4PRO=0",), 0), (("-DFREEINK_DEVICE_X4PRO=1",), 1),
+                 (("-DSIMULATOR_DEVICE_X4_PRO",), 1), (("-DSIMULATOR_DEVICE_X4_PRO=0",), 0),
+                 # A native test's own choice wins, without a redefinition warning.
+                 (("-DCROSSINK_BOOKFUSION=1",), 1), (("-DCROSSINK_BOOKFUSION=0", "-DFREEINK_DEVICE_X4PRO=1"), 0))
+        for header in self.HEADERS:
+            for flags, expected in cases:
+                with self.subTest(header=header, flags=flags):
+                    self.assertEqual(self.gate_value(header, *flags), expected)
+
+
+class WorkerHandoffTest(unittest.TestCase):
+    """A-H7: the main task reads the worker-owned NetJob::radioKept only after the worker published completion.
+
+    A data race cannot be run here (SyncService needs the device); this pins the order of the condition.
+    """
+
+    def test_radio_kept_is_read_after_the_completion_check(self):
+        source = read("src/bookfusion/BookFusionSyncService.cpp")
+        reads = [line.strip() for line in source.splitlines()
+                 if "job_->radioKept" in line and line.strip().startswith(("if", "} else if", "while"))]
+        self.assertTrue(reads, "no condition reads job_->radioKept any more: update this check")
+        for line in reads:
+            kept = line.find("job_->radioKept")
+            finished = line.find("!worker().running()")
+            self.assertGreaterEqual(finished, 0, f"radioKept read without a completion check: {line}")
+            self.assertLess(finished, kept, f"radioKept is read before the worker finished: {line}")
+
+    def test_completion_is_published_after_the_job_ran(self):
+        source = read("src/bookfusion/BookFusionSyncWorker.cpp")
+        run = source.find("runNetJob(*job,")
+        done = source.find("done_.store(true, std::memory_order_release)")
+        self.assertTrue(0 < run < done, "the worker must publish done_ (release) after runNetJob returns")
+        header = read("src/bookfusion/BookFusionSyncWorker.h")
+        self.assertIn("done_.load(std::memory_order_acquire)", header)
+
+
 class SupportVersionTest(unittest.TestCase):
     """B-L15: the support export names a fork release (four parts) instead of "unknown"."""
 

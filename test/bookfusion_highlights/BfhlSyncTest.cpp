@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "BfhlPush.h"
+#include "BfhlPushLog.h"
 #include "BfhlReconcile.h"
 #include "BfhlTestSupport.h"
 
@@ -1475,4 +1476,31 @@ TEST(BfhlSync, ANoteLongerThanTheEditorShowsIsReadOnly) {
   EXPECT_FALSE(noteAccess(w.map, w.entry(w.localIndexOf("lazy dog")), 280).editable);
   EXPECT_FALSE(noteAccess(w.map, w.entry(w.localIndexOf("jumps")), 280).editable);
   EXPECT_FALSE(noteAccess(w.map, w.entry(w.localIndexOf("lazy dog")), 280).deviceOnly);
+}
+
+// Review B-L14: the sync.log line of a delivery was cut short in a 64-byte buffer once the counts grew.
+TEST(BfhlPushLog, LongestDecisionLineFitsUncut) {
+  PushCounts counts;
+  counts.created = counts.adopted = counts.patched = counts.deleted = 65535;
+  counts.skipped = counts.rejected = counts.failed = counts.pending = 65535;
+  char line[kPushDecisionSize];
+  const int needed = formatPushDecision(line, sizeof(line), counts, true);
+  ASSERT_GT(needed, 0);
+  EXPECT_LT(static_cast<size_t>(needed), sizeof(line));
+  EXPECT_STREQ(line, "hl:push c65535 a65535 p65535 d65535 s65535 x65535 f65535 w65535 partial");
+}
+
+TEST(BfhlPushLog, DecisionLineNamesEachCountOnce) {
+  PushCounts counts;
+  counts.created = 1;
+  counts.adopted = 2;
+  counts.patched = 3;
+  counts.deleted = 4;
+  counts.skipped = 5;
+  counts.rejected = 6;
+  counts.failed = 7;
+  counts.pending = 8;
+  char line[kPushDecisionSize];
+  formatPushDecision(line, sizeof(line), counts, false);
+  EXPECT_STREQ(line, "hl:push c1 a2 p3 d4 s5 x6 f7 w8");
 }

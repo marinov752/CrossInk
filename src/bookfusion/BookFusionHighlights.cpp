@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <BfhlList.h>
 #include <BfhlMap.h>
+#include <BfhlPushLog.h>
 #include <BfhlText.h>
 #include <BookFusionBookState.h>
 #include <BookFusionEpubSource.h>
@@ -708,10 +709,8 @@ void applyNet(NetJob& job) {
         if (map.hasPushWork()) setPending(entry.bookId, true);
       }
     }
-    char decision[64];
-    snprintf(decision, sizeof(decision), "hl:push c%u a%u p%u d%u s%u x%u f%u w%u%s", counts.created, counts.adopted,
-             counts.patched, counts.deleted, counts.skipped, counts.rejected, counts.failed, counts.pending,
-             entry.push && !entry.work.listComplete ? " partial" : "");
+    char decision[hl::kPushDecisionSize];
+    hl::formatPushDecision(decision, sizeof(decision), counts, entry.push && !entry.work.listComplete);
     logLine(entry.bookId, entry.searchStatus, entry.push ? decision : (entry.listSaved ? "hl:list" : "hl:no_list"));
     if (!entry.keepList || !entry.listSaved) Storage.remove(io::statePath(entry.bookId, "lst").c_str());
   }

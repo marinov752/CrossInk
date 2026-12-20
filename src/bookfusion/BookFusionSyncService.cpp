@@ -525,7 +525,9 @@ void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
   if (radioHeld_ && !job_ && !worker().busy()) releaseRadio();
   // CONC-6: ... or by a finished reader job the reader has not taken yet: off after kKeptRadioMs (the
   // follow-up then connects again).
-  if (job_ && job_->radioKept && worker().busy() && !worker().running()) {
+  // The worker task writes radioKept until it publishes the job as finished: read it only after that
+  // (busy() && !running() loads the worker's atomics with acquire), never before.
+  if (job_ && worker().busy() && !worker().running() && job_->radioKept) {
     if (keptRadioSince_ == 0) {
       keptRadioSince_ = millis() | 1;
     } else if (millis() - keptRadioSince_ >= kKeptRadioMs) {
