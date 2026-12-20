@@ -447,8 +447,7 @@ bool startReconcile(Session& s, const OpenBook& book, const ClippingStore& store
 void finishList(Session& s) {
   s.parsing = false;
   s.listStats = s.parser.stats();
-  s.listComplete =
-      s.listStats.complete() && (s.totalCount < 0 || static_cast<unsigned long>(s.totalCount) <= s.listStats.kept);
+  s.listComplete = hl::listComplete(s.listStats, s.totalCount);
 }
 
 // Builds the inputs. With a list, the list is read in slices by stepReconcile() (CONC-5: 2000 highlights

@@ -82,7 +82,9 @@ int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::s
   for (auto& header : headers) std::fill(header.second.begin(), header.second.end(), '\0');
   if (ok2xx(status) && session) {
     const std::string* total = session->getUniqueHeader("total-count");
-    if (total && !total->empty()) book.totalCount = std::strtol(total->c_str(), nullptr, 10);
+    // Null when the header is absent or sent twice; anything but one plain number is "unknown" (-1), and an
+    // unknown count never makes a list complete (hl::listComplete()).
+    if (total) book.totalCount = hl::parseTotalCount(total->data(), total->size());
   }
   // After a stop the main task may own SD (sleep, a cancel that timed out): it removes the file itself.
   if (!ok2xx(status) && !(stop && stop())) Storage.remove(path.c_str());

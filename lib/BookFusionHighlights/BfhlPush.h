@@ -89,7 +89,8 @@ size_t buildPush(Map& map, uint64_t bookId, BookPush& out, size_t maxOps = kMaxO
 
 // Scans a search list: presence of claimed ids, remote note/colour of patch/delete targets, and adoption
 // candidates for creates (strong: same chapter and offsets; weak: same chapter and quote, only when the
-// quote is unique in its chapter). Sets listComplete from httpOk, the list and the total-count header.
+// quote is unique in its chapter). Sets listComplete from httpOk, the list and the total-count header
+// (listComplete(): the header must name exactly the number of highlights read; -1 = no usable header).
 // `stop` (optional) is polled per element: a stopped scan is incomplete (no POST, no DELETE).
 void scanList(ListParser& parser, ByteSource& source, BookPush& push, bool httpOk, long totalCount,
               ListParser::StopFn stop = nullptr, void* stopContext = nullptr);

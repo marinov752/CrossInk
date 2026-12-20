@@ -212,14 +212,16 @@ class World : public TextSource {
 
   // One push job against the fake server. `loseReplies`: POSTs land but their reply is lost. `presence`:
   // false when the reader reconciles the same list next (S4: it is counted there). `totalCount`: the
-  // search's total-count header (larger than the list: an incomplete list).
-  BookPush push(bool loseReplies = false, bool presence = true, long totalCount = -1) {
+  // search's total-count header (kServerCount: BookFusion's own count, as it sends it; -1: no usable
+  // header; any other number than the list's size: an incomplete list).
+  static constexpr long kServerCount = -2;
+  BookPush push(bool loseReplies = false, bool presence = true, long totalCount = kServerCount) {
     EXPECT_TRUE(parser.begin());
     BookPush p;
     buildPush(map, kBook, p);
     list = listJson();
     MemorySource src(list.data(), list.size());
-    scanList(parser, src, p, true, totalCount);
+    scanList(parser, src, p, true, totalCount == kServerCount ? static_cast<long>(server.size()) : totalCount);
     for (Op& op : p.ops) {
       const Send send = decideOp(op, p.listComplete);
       if (send == Send::None) continue;
@@ -1269,6 +1271,54 @@ TEST(BfhlSync, ADeliveryAnIncompleteListHeldBackCountsAsFailed) {
   EXPECT_EQ(deliveryOutcome(503, done), DeliveryOutcome::Failed);
   const BookPush idle = w.push(false, true, 5000);  // nothing to do: not a failure
   EXPECT_EQ(deliveryOutcome(200, idle), DeliveryOutcome::Succeeded);
+}
+
+// A-M4: nothing is decided from a highlight being absent unless BookFusion's count header says the list is
+// whole: no header (or one that is not a number: -1) and a count that differs from the list, in either
+// direction, hold every create and every DELETE back.
+TEST(BfhlSync, CreatesAndDeletesNeedTheExactCountHeader) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 20, 25, "jumps", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 2u);
+  w.addLocal("lazy dog", 0, 35, 43);                 // a create
+  w.removeLocal(w.localIndexOf("jumps"), true);      // a DELETE
+  w.reconcile(false);
+  ASSERT_TRUE(w.map.hasPushWork());
+  for (const long count : {-1L, 1L, 3L, 5000L}) {    // the server holds 2
+    const BookPush held = w.push(false, true, count);
+    EXPECT_FALSE(held.listComplete) << count;
+    EXPECT_EQ(held.sent, 0u) << count;
+    EXPECT_EQ(w.server.size(), 2u) << count;
+    EXPECT_TRUE(w.map.hasPushWork()) << count;
+  }
+  const BookPush done = w.push();  // total-count: 2
+  EXPECT_TRUE(done.listComplete);
+  EXPECT_EQ(done.sent, 2u);
+  ASSERT_EQ(w.server.size(), 2u);
+  EXPECT_EQ(onServer(w, "lazy dog"), 1);
+  EXPECT_EQ(onServer(w, "jumps"), 0);
+}
+
+// A-M4: the same for the presence check of a delivery: a list without a usable count does not count as a
+// list a paired highlight was missing from.
+TEST(BfhlSync, AListWithoutItsCountIsNoEvidenceOfARemoteDeletion) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 20, 25, "jumps", "", ""});
+  w.server.push_back(RemoteH{3, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  w.setLocalNote(w.localIndexOf("lazy dog"), "x");  // push work, so a delivery scans the list
+  w.server.erase(w.server.begin());                 // "quick brown" is not in the next lists
+  const uint32_t gen = w.map.header.listGen;
+  w.push(false, true, -1);
+  w.push(false, true, 3);
+  EXPECT_EQ(w.map.header.listGen, gen);
+  EXPECT_EQ(w.entry(w.localIndexOf("quick brown")).missCount, 0u);
+  w.push();
+  EXPECT_EQ(w.map.header.listGen, gen + 1);
+  EXPECT_EQ(w.entry(w.localIndexOf("quick brown")).missCount, 1u);
 }
 
 // R4: a note edited after a create whose reply was lost is sent as an edit of the note that POST carried,

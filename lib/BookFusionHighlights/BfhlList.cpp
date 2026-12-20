@@ -286,6 +286,21 @@ bool MemorySource::seek(const uint32_t offset) {
   return true;
 }
 
+long parseTotalCount(const char* text, const size_t length) {
+  if (!text) return -1;
+  size_t at = 0;
+  size_t end = length;
+  while (at < end && (text[at] == ' ' || text[at] == '\t')) ++at;
+  while (end > at && (text[end - 1] == ' ' || text[end - 1] == '\t')) --end;
+  if (at == end || end - at > 9) return -1;
+  long value = 0;
+  for (; at < end; ++at) {
+    if (text[at] < '0' || text[at] > '9') return -1;
+    value = value * 10 + (text[at] - '0');
+  }
+  return value;
+}
+
 ListParser::ListParser() = default;
 ListParser::~ListParser() = default;
 

@@ -210,3 +210,36 @@ TEST(BfhlList, TruncationEndsTheParse) {  // CONC-5: nothing past the cap is rea
   EXPECT_EQ(stats.elements, 3u);  // the one past the cap, then stop
   EXPECT_EQ(recs.size(), 2u);
 }
+
+// A-M4: the count header is one plain number or it is unknown.
+TEST(BfhlList, TotalCountHeaderIsParsedStrictly) {
+  const auto count = [](const std::string& text) { return parseTotalCount(text.data(), text.size()); };
+  EXPECT_EQ(count("0"), 0);
+  EXPECT_EQ(count("17"), 17);
+  EXPECT_EQ(count(" 2000 "), 2000);
+  EXPECT_EQ(count("999999999"), 999999999);
+  for (const char* bad : {"", " ", "-1", "+3", "3.0", "3 items", "12abc", "abc", "0x10", "3, 3", "3,4", "1e3",
+                          "1234567890", "99999999999999999999"}) {
+    EXPECT_EQ(count(bad), -1) << bad;
+  }
+  EXPECT_EQ(parseTotalCount(nullptr, 0), -1);
+}
+
+// A-M4: a list is complete only with a count that names exactly the highlights read.
+TEST(BfhlList, ACompleteListNeedsItsExactCount) {
+  std::vector<RemoteRec> recs;
+  const ListStats two = parse("[" + element(1) + "," + element(2) + "]", recs);
+  ASSERT_TRUE(two.complete());
+  EXPECT_TRUE(listComplete(two, 2));
+  EXPECT_FALSE(listComplete(two, -1));  // no header, two headers, not a number
+  EXPECT_FALSE(listComplete(two, 1));   // more read than BookFusion counted: not the list it described
+  EXPECT_FALSE(listComplete(two, 3));
+  recs.clear();
+  const ListStats empty = parse("[]", recs);
+  EXPECT_TRUE(listComplete(empty, 0));
+  EXPECT_FALSE(listComplete(empty, -1));  // an empty reply without a count is not "no highlights"
+  EXPECT_FALSE(listComplete(empty, 4));
+  recs.clear();
+  const ListStats cut = parse("[" + element(1) + "," + element(2), recs);
+  EXPECT_FALSE(listComplete(cut, 2));
+}

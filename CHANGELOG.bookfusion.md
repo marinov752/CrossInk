@@ -136,6 +136,11 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   highlight whose reply from BookFusion was lost, and whose clipping then went missing on the device without such
   a record (the book file was moved, or the record could not be written), was deleted on BookFusion at the next
   sync. It now stays on BookFusion and the clipping comes back at the next sync.
+- A reply from BookFusion without its highlight count is no longer taken for the whole list. The device decides
+  that a highlight was deleted on BookFusion, and sends new highlights and deletions, only from a complete list.
+  A list counted as complete when the `total-count` header was missing, was not a number, or was smaller than the
+  list. Now the header must be there once, be a plain number and equal the number of highlights read. Otherwise
+  the list is partial: nothing is removed, created or deleted from it, and imports and note changes still apply.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

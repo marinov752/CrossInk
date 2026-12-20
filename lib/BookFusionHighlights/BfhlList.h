@@ -49,10 +49,22 @@ struct ListStats {
   uint32_t pdf = 0;        // PDF highlights (kept, flagged)
   bool truncated = false;  // more than kMaxRemote elements: reading stopped there
   bool stopped = false;    // the caller stopped the parse (deadline, cancel)
-  // Complete: every element of the closed array was read and kept. Callers also require HTTP 2xx and
-  // a total-count header (when present) <= kept.
+  // Complete: every element of the closed array was read and kept. Callers also require HTTP 2xx and a
+  // total-count header that names exactly the number kept (listComplete()).
   bool complete() const { return closed && bad == 0 && oversize == 0 && !truncated && !stopped && kept == elements; }
 };
+
+// The value of the search reply's total-count header: decimal digits only (spaces around them allowed), at
+// most nine. -1 for anything else (absent, empty, signed, a fraction, text after the number, two values).
+long parseTotalCount(const char* text, size_t length);
+// Whether a decision may rest on a highlight being ABSENT from this list (a remote deletion, a create that
+// must not duplicate, a DELETE): the list was read to its end and BookFusion's own count says it is the whole
+// list. An unknown count (no header, a second header, not a number) or one that differs from the number
+// kept, either way, is not complete: BookFusion sends the full list with its count, so anything else is a
+// reply that was cut, cached or is not the list.
+inline bool listComplete(const ListStats& stats, const long totalCount) {
+  return stats.complete() && totalCount >= 0 && static_cast<unsigned long>(totalCount) == stats.kept;
+}
 
 // Texts of one element, read again by file offset (imports and merges).
 struct RemoteTexts {

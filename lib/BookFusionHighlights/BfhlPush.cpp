@@ -244,8 +244,7 @@ void scanList(ListParser& parser, ByteSource& source, BookPush& push, const bool
   }
   ScanContext ctx{&push};
   push.list = parser.parse(source, push.bookId, &onRemote, &ctx, kMaxRemote, stop, stopContext);
-  push.listComplete =
-      push.list.complete() && (totalCount < 0 || static_cast<unsigned long>(totalCount) <= push.list.kept);
+  push.listComplete = listComplete(push.list, totalCount);
   // One remote id goes to one create at most (strong matches first).
   for (size_t i = 0; i < push.ops.size(); ++i) {
     Op& a = push.ops[i];

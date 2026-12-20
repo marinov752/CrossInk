@@ -427,7 +427,8 @@ def h04_notes(ctx):
 def h05_deletions(ctx):
     Result, common = ctx["Result"], ctx["common_checks"]
     res = Result("h05", "Deletions: local delete -> DELETE; remote deletion -> clipping removed + recovery line "
-                        "(after a 2nd complete list); 500 / truncated / empty list -> nothing removed")
+                        "(after a 2nd complete list); 500 / truncated / empty list, or one without its exact count "
+                        "header -> nothing removed")
     ch = bfhl.chapter_texts(b.fixture_epub())
     items0 = [remote_item(8101, 2, ch[2], span(ch[2], "Para 2.12: ", 3, 7)),
               remote_item(8102, 2, ch[2], span(ch[2], "Para 2.30: ", 3, 7), note="keep this note"),
@@ -484,6 +485,8 @@ def h05_deletions(ctx):
     # Failed, partial and suspicious lists from that state: nothing may be removed.
     for name, faults, edit in (("500", {"search_status": 500}, drop_gone),
                                ("truncated", {"total_count": 99}, drop_gone),
+                               ("short-count", {"total_count": 1}, drop_gone),
+                               ("no-count", {"no_total_count": True}, drop_gone),
                                ("empty", None, lambda items_: [])):
         vb = b.clone_sd(base_c, "h05d-list-" + name, open_book=True)
         b.wait_pull_rate_limit(vb)
