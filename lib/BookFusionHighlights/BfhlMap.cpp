@@ -1,5 +1,7 @@
 #include "BfhlMap.h"
 
+#include <algorithm>
+
 #include <cstring>
 
 #include "BfhlText.h"
@@ -338,6 +340,78 @@ bool Map::hasPushWork() const {
     }
   }
   return false;
+}
+
+bool decodePending(const uint8_t* data, const size_t size, std::vector<uint64_t>& out) {
+  out.clear();
+  if (!data || size < 2) return false;
+  const size_t count = static_cast<size_t>(data[0]) | (static_cast<size_t>(data[1]) << 8);
+  if (count > kMaxPendingBooks || size != 2 + count * 8) return false;
+  out.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t id = 0;
+    for (size_t b = 0; b < 8; ++b) id |= static_cast<uint64_t>(data[2 + i * 8 + b]) << (8 * b);
+    if (id == 0 || std::find(out.begin(), out.end(), id) != out.end()) {
+      out.clear();
+      return false;
+    }
+    out.push_back(id);
+  }
+  return true;
+}
+
+void encodePending(const std::vector<uint64_t>& ids, std::string& out) {
+  const size_t count = ids.size() < kMaxPendingBooks ? ids.size() : kMaxPendingBooks;
+  out.clear();
+  out.reserve(2 + count * 8);
+  out.push_back(static_cast<char>(count & 0xFF));
+  out.push_back(static_cast<char>((count >> 8) & 0xFF));
+  for (size_t i = 0; i < count; ++i) {
+    for (size_t b = 0; b < 8; ++b) out.push_back(static_cast<char>((ids[i] >> (8 * b)) & 0xFF));
+  }
+}
+
+bool pendingAdd(std::vector<uint64_t>& ids, const uint64_t bookId) {
+  if (bookId == 0 || ids.size() >= kMaxPendingBooks || std::find(ids.begin(), ids.end(), bookId) != ids.end()) {
+    return false;
+  }
+  ids.push_back(bookId);
+  return true;
+}
+
+bool pendingRemove(std::vector<uint64_t>& ids, const uint64_t bookId) {
+  const auto it = std::find(ids.begin(), ids.end(), bookId);
+  if (it == ids.end()) return false;
+  ids.erase(it);
+  return true;
+}
+
+bool pendingToBack(std::vector<uint64_t>& ids, const uint64_t bookId) {
+  if (bookId == 0) return false;
+  const auto it = std::find(ids.begin(), ids.end(), bookId);
+  if (it == ids.end()) return pendingAdd(ids, bookId);
+  if (it + 1 == ids.end()) return false;
+  std::rotate(it, it + 1, ids.end());
+  return true;
+}
+
+bool mapFileBookId(const char* name, uint64_t& bookId) {
+  bookId = 0;
+  if (!name || name[0] != 'b') return false;
+  size_t at = 1;
+  if (name[at] < '1' || name[at] > '9') return false;  // no id 0, no leading zero
+  uint64_t value = 0;
+  size_t digits = 0;
+  for (; name[at] >= '0' && name[at] <= '9'; ++at, ++digits) {
+    const uint64_t digit = static_cast<uint64_t>(name[at] - '0');
+    if (digits >= 20 || value > (UINT64_MAX - digit) / 10) return false;
+    value = value * 10 + digit;
+  }
+  if (name[at] != '.' || name[at + 1] != 'm' || name[at + 2] != 'a' || name[at + 3] != 'p' || name[at + 4] != '\0') {
+    return false;
+  }
+  bookId = value;
+  return true;
 }
 
 void encodeEvidence(const Evidence& evidence, uint8_t out[16]) {

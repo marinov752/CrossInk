@@ -108,6 +108,29 @@ inline bool mapWritable(const MapOpen open) { return open == MapOpen::Use || ope
 bool mapStillCurrent(MapFile before, uint32_t generationBefore, int64_t accountBefore, MapFile now,
                      const MapHeader& nowHeader);
 
+// ---- the list of books with work to send (pending.bin) --------------------------------------------------------
+// The list is derived data: every book in it has a map file that says the same (Map::hasPushWork()). It only
+// saves reading every map before each delivery. So (A-M3):
+// - nothing is ever evicted from it (it used to drop the oldest book at 64, whose work then never went out);
+// - a list that cannot be read is not "nothing to send": the firmware rebuilds it from the b<id>.map files;
+// - a writer lists a book BEFORE it saves the map that gives it work, and unlists it AFTER saving the map
+//   that has none, so a power cut between the two leaves the book listed (a book listed without work is
+//   dropped by the next delivery; a book with work that is not listed would wait for its next open).
+// Payload: u16 count, then count book ids (u64, little endian).
+inline constexpr size_t kMaxPendingBooks = 4096;  // sanity bound for the file; not a queue length
+// False when the bytes are not a list this code wrote (wrong length for the count, over the bound, a zero or
+// repeated id): the caller rebuilds the list.
+bool decodePending(const uint8_t* data, size_t size, std::vector<uint64_t>& out);
+void encodePending(const std::vector<uint64_t>& ids, std::string& out);
+// Adds at the back. False when nothing changed (already listed, id 0, or the bound reached: never evicts).
+bool pendingAdd(std::vector<uint64_t>& ids, uint64_t bookId);
+bool pendingRemove(std::vector<uint64_t>& ids, uint64_t bookId);
+// A book that still has work after a delivery goes to the back in one step (others get their turn), never
+// through "remove, then add" as two writes.
+bool pendingToBack(std::vector<uint64_t>& ids, uint64_t bookId);
+// The book id of a map file name ("b<decimal id>.map", no leading zero, no other suffix). False otherwise.
+bool mapFileBookId(const char* name, uint64_t& bookId);
+
 // One record of b<bookId>.rm (removal evidence), 16 bytes.
 struct Evidence {
   uint64_t fp = 0;

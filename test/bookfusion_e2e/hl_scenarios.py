@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h17).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h18).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -10,6 +10,7 @@ lists a person should look at. Every quote and note is invented fixture text.
 import json
 import os
 import re
+import struct
 
 import bfe2e as b
 import bfhl
@@ -1206,7 +1207,64 @@ def h17_server_busy(ctx):
     return res
 
 
+# ---- h18 -----------------------------------------------------------------------------------------------
+
+def h18_pending_index(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h18", "The list of books with highlight work (pending.bin) is derived data: a damaged list is "
+                        "rebuilt from the highlight maps, and a list longer than 64 books is read whole; either "
+                        "way the queued clipping is sent")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    rng = span(ch[3], "Para 3.16: ", 4, 7)
+    clip = bfhl.native_clipping(3, ch[3].fw_text[rng[0]:rng[1]], TS + 60, rng[0], rng[1], "Chapter 3", 380)
+    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}  # short power press: BookFusion sync now
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    # closeSync = Manual: the clipping is queued at exit and not delivered.
+    base_a = b.make_sd("h18a-queued", open_book=True, store=b.store_json(close_sync=1), settings=settings)
+    bfhl.write_clippings(base_a, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+    code, log, reqs, _ = b.run_sim(base_a, routes(position), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(bfhl.read_pending(base_a) == [101] and not creates(hreqs(base_a)),
+           "setup: the clipping is queued (pending.bin lists the book), nothing sent yet",
+           "%s; %s" % (bfhl.read_pending(base_a), hsummary(creates(hreqs(base_a)))))
+
+    def pending_file(base):
+        return os.path.join(base, "sd", ".crosspoint", "bookfusion-hl", "pending.bin")
+
+    # B: the list is damaged (bad checksum, no backup). It used to read as "nothing to send".
+    base_b = b.clone_sd(base_a, "h18b-damaged-list", open_book=False)
+    for suffix in (".bak", ".tmp"):
+        if os.path.exists(pending_file(base_b) + suffix):
+            os.remove(pending_file(base_b) + suffix)
+    with open(pending_file(base_b), "wb") as f:
+        f.write(b"\x01\x00garbage-not-a-list\x00\x00\x00\x00")
+    code, log, reqs, _ = b.run_sim(base_b, routes(position), ["3000:POWER", "10000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "damaged list")
+    res.ok(len(creates(hreqs(base_b))) == 1 and creates(hreqs(base_b))[0]["status"] == 201,
+           "damaged list: rebuilt from the map, the clipping is sent (one POST)", str(hsummary(hreqs(base_b))))
+    res.ok(any("hl:pending_rebuilt:unreadable" in l for l in hl_lines(base_b)),
+           "damaged list: sync.log has hl:pending_rebuilt:unreadable", "; ".join(hl_lines(base_b)[-4:]))
+    res.ok(bfhl.read_pending(base_b) == [], "damaged list: nothing is queued afterwards",
+           str(bfhl.read_pending(base_b)))
+
+    # C: 70 books listed, this one last. The old list was limited to 64 and a longer file read as empty.
+    base_c = b.clone_sd(base_a, "h18c-long-list", open_book=False)
+    ids = list(range(5001, 5070)) + [101]
+    bfhl.write_syncfile(pending_file(base_c), struct.pack("<H%dQ" % len(ids), len(ids), *ids))
+    code, log, reqs, _ = b.run_sim(base_c, routes(position), ["3000:POWER", "14000:QUIT"], timeout=90)
+    common(res, log, reqs, code)
+    note_reqs(res, base_c, "70 books")
+    res.ok(len(creates(hreqs(base_c))) == 1 and creates(hreqs(base_c))[0]["status"] == 201,
+           "70 books listed: the last one's clipping is sent (one POST)", str(hsummary(hreqs(base_c))))
+    res.ok(bfhl.read_pending(base_c) == [],
+           "70 books listed: the books without work are dropped, none is left queued",
+           str(bfhl.read_pending(base_c)))
+    no_text_leak(res, base_c, log, [clip["text"]])
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
                 h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
                 h13_unreadable_map, h14_oversize, h15_list_too_large, h16_only_highlight_deleted,
-                h17_server_busy]
+                h17_server_busy, h18_pending_index]

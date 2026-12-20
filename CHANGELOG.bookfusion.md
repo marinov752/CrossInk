@@ -172,6 +172,12 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   and what was not sent stays queued. Automatic syncs then wait for the time BookFusion asked for in
   `Retry-After` (5 minutes if it gave none, never less than 30 seconds or more than 30 minutes); `sync.log` shows
   `hl:server_busy wait=<seconds>s` and then `skip:server_busy`. "BookFusion: sync now" does not wait.
+- Highlights and notes waiting to be sent are no longer forgotten. The device keeps a list of books with highlight
+  work (`/.crosspoint/bookfusion-hl/pending.bin`). That list dropped the oldest book once 64 were waiting, and a
+  list that could not be read counted as "nothing to send", so those books' changes waited until the book was
+  opened again. Now no book is dropped, a list that cannot be read is rebuilt from the books' highlight files
+  (`hl:pending_rebuilt` in `sync.log`), and a power cut between saving a change and listing the book leaves the
+  book listed.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

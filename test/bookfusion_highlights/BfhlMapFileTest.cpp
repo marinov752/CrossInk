@@ -158,3 +158,101 @@ TEST(BfhlMapFile, AReconcileResultIsSavedOnlyOverTheFileItStartedFrom) {
   EXPECT_FALSE(mapStillCurrent(MapFile::Unavailable, 0, 0, MapFile::Unavailable, MapHeader{}));
   EXPECT_FALSE(mapStillCurrent(MapFile::Damaged, 0, 0, MapFile::Missing, MapHeader{}));
 }
+
+// ---- pending.bin (A-M3) ------------------------------------------------------------------------------------
+
+namespace {
+std::vector<uint64_t> decoded(const std::string& bytes, bool* ok = nullptr) {
+  std::vector<uint64_t> out;
+  const bool good = decodePending(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), out);
+  if (ok) *ok = good;
+  return out;
+}
+}  // namespace
+
+// The list never drops a book to make room: with the old limit of 64 the 65th book pushed the oldest one out,
+// and that book's notes and highlights were then never sent.
+TEST(BfhlPending, NothingIsEvicted) {
+  std::vector<uint64_t> ids;
+  for (uint64_t id = 1; id <= 300; ++id) EXPECT_TRUE(pendingAdd(ids, id * 1000));
+  ASSERT_EQ(ids.size(), 300u);
+  EXPECT_EQ(ids.front(), 1000u);  // the oldest is still there
+  EXPECT_EQ(ids.back(), 300000u);
+  EXPECT_FALSE(pendingAdd(ids, 1000));  // no duplicates
+  EXPECT_FALSE(pendingAdd(ids, 0));
+  std::string bytes;
+  encodePending(ids, bytes);
+  bool ok = false;
+  EXPECT_EQ(decoded(bytes, &ok), ids);
+  EXPECT_TRUE(ok);
+  // At the sanity bound nothing is added and nothing is pushed out.
+  std::vector<uint64_t> full;
+  for (uint64_t id = 1; id <= kMaxPendingBooks; ++id) full.push_back(id);
+  EXPECT_FALSE(pendingAdd(full, 999999));
+  EXPECT_EQ(full.size(), kMaxPendingBooks);
+  EXPECT_EQ(full.front(), 1u);
+}
+
+// A list that is not what this code wrote is "unreadable" (rebuilt from the maps), never "nothing to send".
+TEST(BfhlPending, ADamagedListIsNotAnEmptyList) {
+  std::string good;
+  encodePending({11, 22, 33}, good);
+  bool ok = false;
+  EXPECT_EQ(decoded(good, &ok).size(), 3u);
+  EXPECT_TRUE(ok);
+
+  std::string empty;
+  encodePending({}, empty);
+  EXPECT_TRUE(decoded(empty, &ok).empty());
+  EXPECT_TRUE(ok);  // a real empty list
+
+  for (const std::string& bad : {
+           std::string(),                                // no bytes
+           std::string(1, '\x03'),                       // half a count
+           good.substr(0, good.size() - 1),              // cut short
+           good.substr(0, 2 + 8),                        // the count says 3, one id is there
+           good + std::string(8, '\x01'),                // more ids than the count
+           std::string("\xFF\xFF", 2) + std::string(16, '\x01'),  // a count over the bound
+       }) {
+    EXPECT_TRUE(decoded(bad, &ok).empty());
+    EXPECT_FALSE(ok) << bad.size();
+  }
+  std::string zero;
+  encodePending({11, 0, 33}, zero);
+  decoded(zero, &ok);
+  EXPECT_FALSE(ok);
+  std::string twice;
+  encodePending({11, 22, 11}, twice);
+  decoded(twice, &ok);
+  EXPECT_FALSE(ok);
+}
+
+// After a delivery a book with work left goes to the back in one step: it is never off the list in between.
+TEST(BfhlPending, ABookWithWorkLeftMovesToTheBackWithoutLeavingTheList) {
+  std::vector<uint64_t> ids = {11, 22, 33};
+  EXPECT_TRUE(pendingToBack(ids, 11));
+  EXPECT_EQ(ids, (std::vector<uint64_t>{22, 33, 11}));
+  EXPECT_FALSE(pendingToBack(ids, 11));  // already last: no write needed
+  EXPECT_TRUE(pendingToBack(ids, 44));   // not listed (the list was rebuilt meanwhile): listed
+  EXPECT_EQ(ids, (std::vector<uint64_t>{22, 33, 11, 44}));
+  EXPECT_TRUE(pendingRemove(ids, 33));
+  EXPECT_FALSE(pendingRemove(ids, 33));
+  EXPECT_EQ(ids, (std::vector<uint64_t>{22, 11, 44}));
+}
+
+// The rebuild lists the maps by file name: only "b<id>.map" counts, not its backup, temp or set-aside copies,
+// the list file, the deletion records or the other files of the directory.
+TEST(BfhlPending, OnlyMapFilesNameABook) {
+  uint64_t id = 0;
+  EXPECT_TRUE(mapFileBookId("b101.map", id));
+  EXPECT_EQ(id, 101u);
+  EXPECT_TRUE(mapFileBookId("b18446744073709551615.map", id));
+  EXPECT_EQ(id, UINT64_MAX);
+  for (const char* name : {"b101.map.bak", "b101.map.tmp", "b101.map.bad", "b101.map.bad2", "b101.lst", "b101.rm",
+                           "pending.bin", "busy.bin", "b.map", "b0.map", "b0101.map", "b-1.map", "b12x.map",
+                           "101.map", "B101.map", "b101.MAP", "b101map", "b18446744073709551616.map", ""}) {
+    EXPECT_FALSE(mapFileBookId(name, id)) << name;
+    EXPECT_EQ(id, 0u);
+  }
+  EXPECT_FALSE(mapFileBookId(nullptr, id));
+}

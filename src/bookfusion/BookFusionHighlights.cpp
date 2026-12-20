@@ -39,7 +39,6 @@ namespace {
 
 constexpr const char* TAG = "BFHL";
 constexpr uint32_t kMaxMapBytes = 2 * 1024 * 1024;
-constexpr size_t kMaxPendingBooks = 64;
 constexpr size_t kMaxEvidenceBytes = 16 * 1024;
 constexpr size_t kEvidenceBytes = 16;
 constexpr char kJobName[] = "highlights";
@@ -176,46 +175,126 @@ bool openMap(const uint64_t bookId, hl::Map& map, MapOrigin* origin = nullptr) {
   return false;
 }
 
-void readPending(std::vector<uint64_t>& out) {
+// ---- pending.bin (the books with work to send; rules in BfhlMap.h) -------------------------------------------
+
+enum class PendingFile : uint8_t { Ok, Missing, Unreadable };
+
+// Set when the list on SD may miss a book (a write failed): the next read rebuilds it from the maps.
+bool& pendingStale() {
+  static bool stale = false;
+  return stale;
+}
+
+PendingFile loadPending(std::vector<uint64_t>& out) {
   out.clear();
   const std::string path = io::pendingPath();
   SyncFiles::Reader reader(path.c_str());
-  if (reader.open() == SyncFiles::Reader::Source::None) return;
-  uint16_t count = 0;
-  if (!reader.pod(count) || count > kMaxPendingBooks) return;
-  out.reserve(count);
-  for (uint16_t i = 0; i < count; ++i) {
-    uint64_t id = 0;
-    if (!reader.pod(id)) {
-      out.clear();
-      return;
-    }
-    out.push_back(id);
+  bool missing = false;
+  if (reader.open(&missing) == SyncFiles::Reader::Source::None) {
+    return missing ? PendingFile::Missing : PendingFile::Unreadable;
   }
+  uint8_t head[2] = {};
+  if (!reader.read(head, sizeof(head))) return PendingFile::Unreadable;
+  const size_t count = static_cast<size_t>(head[0]) | (static_cast<size_t>(head[1]) << 8);
+  if (count > hl::kMaxPendingBooks) return PendingFile::Unreadable;
+  std::string payload(2 + count * 8, '\0');
+  payload[0] = static_cast<char>(head[0]);
+  payload[1] = static_cast<char>(head[1]);
+  if (count != 0 && !reader.read(&payload[2], count * 8)) return PendingFile::Unreadable;
+  if (!reader.atEnd()) return PendingFile::Unreadable;
+  return hl::decodePending(reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), out)
+             ? PendingFile::Ok
+             : PendingFile::Unreadable;
 }
 
-void setPending(const uint64_t bookId, const bool pending) {
-  std::vector<uint64_t> ids;
-  readPending(ids);
-  const auto it = std::find(ids.begin(), ids.end(), bookId);
-  if (pending == (it != ids.end())) return;
-  if (pending) {
-    if (ids.size() >= kMaxPendingBooks) ids.erase(ids.begin());
-    ids.push_back(bookId);
-  } else {
-    ids.erase(it);
-  }
+bool writePending(const std::vector<uint64_t>& ids) {
   const std::string path = io::pendingPath();
   if (ids.empty()) {
     SyncFiles::removeAll(path.c_str());
-    return;
+    return true;
   }
+  std::string payload;
+  hl::encodePending(ids, payload);
   Storage.mkdir(kDir);
   SyncFiles::Writer writer(path.c_str());
-  const uint16_t count = static_cast<uint16_t>(ids.size());
-  bool ok = writer.open() && writer.pod(count);
-  for (const uint64_t id : ids) ok = ok && writer.pod(id);
-  if (!ok || !writer.commit()) LOG_ERR(TAG, "pending.bin not saved");
+  const bool ok = writer.open() && writer.write(payload.data(), payload.size()) && writer.commit();
+  if (!ok) LOG_ERR(TAG, "pending.bin not saved");
+  return ok;
+}
+
+// A-M3: the list rebuilt from the b<id>.map files: this account's maps that have work to send, and maps that
+// could not be read just now (their delivery finds out). Nothing is renamed or written here. False when the
+// directory could not be listed to its end (a partial list would drop books).
+bool rebuildPending(std::vector<uint64_t>& out) {
+  out.clear();
+  if (!Storage.exists(kDir)) return true;
+  std::vector<uint64_t> books;
+  {
+    HalFile directory = Storage.open(kDir);
+    if (!directory || !directory.isDirectory()) {
+      directory.close();
+      return false;
+    }
+    char name[40];  // "b<20 digits>.map" is 25 bytes; longer names are not maps
+    for (HalFile entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
+      const bool isFile = !entry.isDirectory();
+      const size_t length = entry.getName(name, sizeof(name));
+      entry.close();
+      uint64_t id = 0;
+      if (!isFile || length == 0 || length >= sizeof(name) || !hl::mapFileBookId(name, id)) continue;
+      if (books.size() < hl::kMaxPendingBooks) books.push_back(id);
+    }
+    const bool complete = !directory.allocationFailed() && !directory.iterationFailed();
+    directory.close();
+    if (!complete) return false;
+  }
+  const int64_t account = BOOKFUSION_STORE.getAccountId();
+  hl::Map map;
+  for (const uint64_t id : books) {
+    const hl::MapFile file = loadMap(id, map);
+    const bool work = file == hl::MapFile::Loaded && map.header.accountId == account && map.header.bookId == id &&
+                      map.hasPushWork();
+    if (work || file == hl::MapFile::Unavailable) hl::pendingAdd(out, id);
+  }
+  map.clear();
+  LOG_INF(TAG, "pending.bin rebuilt from %u maps: %u with work", static_cast<unsigned>(books.size()),
+          static_cast<unsigned>(out.size()));
+  return true;
+}
+
+// The books with work to send. A list that cannot be read, or one a failed write left behind, is rebuilt from
+// the maps and written back; it is never read as "nothing to send".
+void readPending(std::vector<uint64_t>& out) {
+  const PendingFile file = loadPending(out);
+  if (file != PendingFile::Unreadable && !pendingStale()) return;
+  std::vector<uint64_t> rebuilt;
+  if (!rebuildPending(rebuilt)) {
+    LOG_ERR(TAG, "pending.bin not readable and not rebuilt (the directory could not be listed)");
+    return;  // what was read (maybe nothing) stands for now; the next read tries again
+  }
+  logLine(0, 0, file == PendingFile::Unreadable ? "hl:pending_rebuilt:unreadable" : "hl:pending_rebuilt:stale");
+  out = rebuilt;
+  pendingStale() = !writePending(out);
+}
+
+// Lists or unlists a book. False when the list on SD could not be updated (then it is rebuilt at the next read).
+bool setPending(const uint64_t bookId, const bool pending) {
+  std::vector<uint64_t> ids;
+  readPending(ids);
+  const bool changed = pending ? hl::pendingAdd(ids, bookId) : hl::pendingRemove(ids, bookId);
+  if (!changed) return true;
+  if (writePending(ids)) return true;
+  pendingStale() = true;
+  return false;
+}
+
+// After a delivery: a book that still has work goes to the back (a book whose ops keep failing does not starve
+// the others), one that has none leaves. One write, so the book is never off the list in between.
+void settlePending(const uint64_t bookId, const bool stillHasWork) {
+  std::vector<uint64_t> ids;
+  readPending(ids);
+  const bool changed = stillHasWork ? hl::pendingToBack(ids, bookId) : hl::pendingRemove(ids, bookId);
+  if (changed && !writePending(ids)) pendingStale() = true;
 }
 
 // B-M4: "not before" after a 429 / 503. Two clocks: unix seconds in busy.bin (holds across a sleep, needs a
@@ -646,11 +725,14 @@ bool commit(Session& s, const Epub& epub, ClippingStore& store, bool& storeChang
     storeChanged = true;
   }
   s.map.compact();
+  // A-M3: listed before the map that gives the book work is saved (a power cut in between leaves it listed).
+  const bool work = s.map.hasPushWork();
+  if (work) setPending(s.bookId, true);
   if (!saveMap(s.bookId, s.map)) return false;
   // B-L8: only records a decision used. A reconcile that stopped at "another copy of the book" did not look
   // at them, and consuming them would turn the deletions into restores once the right copy is back.
   if (s.evidenceBytes && s.rec.evidenceApplied()) consumeEvidence(s.bookId, s.evidenceBytes);
-  setPending(s.bookId, s.map.hasPushWork());
+  if (!work) setPending(s.bookId, false);
   return true;
 }
 
@@ -835,11 +917,8 @@ void applyNet(NetJob& job) {
         case hl::DeliveryOutcome::NotCounted:
           break;
       }
-      if (saveMap(entry.bookId, map)) {
-        // Re-queued at the back: a book whose ops keep failing does not starve the others.
-        setPending(entry.bookId, false);
-        if (map.hasPushWork()) setPending(entry.bookId, true);
-      }
+      // Re-queued at the back, in one write (A-M3: never off the list while it has work).
+      if (saveMap(entry.bookId, map)) settlePending(entry.bookId, map.hasPushWork());
     }
     // "list_too_large": more than hl::kMaxRemote highlights, or a reply over kMaxListBytes (BookFusion has
     // no second page, so this is where it ends: the book's highlights are not created or deleted from here).
@@ -1154,8 +1233,9 @@ bool saveClippingNote(const ClippingNote& target, const std::string& note) {
   if (!hl::noteAccess(map, e, kMaxEditableNoteBytes).editable || !hl::editLocalNote(map, e, note)) return false;
   // M3: a pull reconcile of this book that began before this edit drops its result (the next sync redoes it).
   ++map.header.generation;
-  if (!hlsync::saveMap(target.bookId, map)) return false;
+  // A-M3: listed before the map with the edit is saved.
   if (map.hasPushWork()) hlsync::setPending(target.bookId, true);
+  if (!hlsync::saveMap(target.bookId, map)) return false;
   LOG_INF(hlsync::TAG, "Note edited on the device: book %" PRIu64, target.bookId);
   return true;
 }
