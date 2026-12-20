@@ -21,8 +21,15 @@ Do not install X3/X4 or other device builds from here: there are none.
 
 ## Making a release
 
-Actions > "BookFusion X4 Pro release" > Run workflow. It runs the BookFusion tests, builds the
-X4 Pro firmware and publishes it as the latest release, numbered `<CrossInk version>.<build>`
-(for example v2.0.0.1).
+Actions > "BookFusion X4 Pro release" > Run workflow, on the `bookfusion` branch (the workflow
+refuses any other branch). It runs the BookFusion tests, builds the X4 Pro firmware and publishes it
+as the latest release, numbered `<CrossInk version>.<build>` (for example v2.0.0.1). A version that
+is not above the current latest release is refused, because the X4 Pro only installs a higher
+version.
+
+Every X4 Pro build, also one made on a PC with `pio run -e x4-pro`, looks for updates in
+`marinov752/CrossInk` (`src/bookfusion/BookFusionOtaUrl.h`). If the repository is renamed or forked
+again, change the address there; the workflow fails when the built firmware does not point at the
+repository it runs in.
 
 To move to a new CrossInk release, merge its tag into this branch first, then run the workflow.
