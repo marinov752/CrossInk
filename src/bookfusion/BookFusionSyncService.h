@@ -56,6 +56,7 @@ enum class Gate : uint8_t {
   WifiBackoff,
   Busy,
   RadioBusy,
+  ServerBusy,  // BookFusion answered 429 / 503 a short while ago (hlsync::serverBusy()): automatic syncs wait
 };
 const char* gateName(Gate gate);
 // Toast/status text for a failed gate (nullptr for Ok).

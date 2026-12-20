@@ -122,6 +122,8 @@ const char* gateName(const Gate gate) {
       return "busy";
     case Gate::RadioBusy:
       return "radio_busy";
+    case Gate::ServerBusy:
+      return "server_busy";
   }
   return "?";
 }
@@ -145,6 +147,7 @@ const char* gateMessage(const Gate gate) {
     case Gate::Ok:
     case Gate::Skipped:
     case Gate::LowBattery:
+    case Gate::ServerBusy:  // automatic syncs only: nothing is shown
       return nullptr;
   }
   return nullptr;
@@ -189,6 +192,9 @@ Gate SyncService::automaticGate() const {
   const uint32_t failed = BOOKFUSION_STORE.getWifiFailEpoch();
   // Without trusted time the backoff is skipped (DESIGN §5.3).
   if (now > 0 && failed > 0 && now >= failed && now - failed < kWifiBackoffSeconds) return Gate::WifiBackoff;
+  // BookFusion answered 429 / 503 to a highlight request and asked to be left alone for a while. Last, so the
+  // SD card is read (once per boot) only when a sync would otherwise start.
+  if (hlsync::serverBusy()) return Gate::ServerBusy;
   return Gate::Ok;
 }
 

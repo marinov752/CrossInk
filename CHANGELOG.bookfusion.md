@@ -167,6 +167,11 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   right book file was back the deleted highlights returned. The records now stay until a sync acts on them.
 - A highlight or note that could not be prepared for sending because memory ran out is no longer sent
   incomplete. It waits for the next sync.
+- The device backs off when BookFusion is overloaded. When BookFusion answers a highlight request with 429 (too
+  many requests) or 503 (unavailable), the sync stops at that answer instead of sending up to 32 more requests,
+  and what was not sent stays queued. Automatic syncs then wait for the time BookFusion asked for in
+  `Retry-After` (5 minutes if it gave none, never less than 30 seconds or more than 30 minutes); `sync.log` shows
+  `hl:server_busy wait=<seconds>s` and then `skip:server_busy`. "BookFusion: sync now" does not wait.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

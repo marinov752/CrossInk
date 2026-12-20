@@ -129,5 +129,24 @@ PushCounts countPush(const BookPush& push);
 enum class DeliveryOutcome : uint8_t { NotCounted, Succeeded, Failed };
 DeliveryOutcome deliveryOutcome(int searchStatus, const BookPush& push);
 
+// ---- BookFusion is overloaded (B-M4) ---------------------------------------------------------------------
+// A 429 (too many requests) or 503 (unavailable) answer ends the book's batch at once: the requests not sent
+// stay queued (before, up to kMaxOpsPerBook more requests followed). The job stores a "not before" time and
+// automatic syncs wait until then; a manual sync still goes out.
+inline constexpr uint32_t kBusyDefaultSeconds = 5 * 60;  // no usable Retry-After
+inline constexpr uint32_t kBusyMinSeconds = 30;
+inline constexpr uint32_t kBusyMaxSeconds = 30 * 60;  // never held back longer, whatever the header or clock says
+inline bool serverBusyStatus(const int status) { return status == 429 || status == 503; }
+// Seconds to wait from a Retry-After header given as delay seconds (digits, spaces around them allowed),
+// kept within [kBusyMinSeconds, kBusyMaxSeconds]. The HTTP-date form, an absent header (null) or anything
+// else gives kBusyDefaultSeconds.
+uint32_t retryAfterSeconds(const char* header, size_t length);
+// Automatic work waits: `notBefore` (unix seconds, 0: none) is still ahead of `now`, by no more than
+// kBusyMaxSeconds. A time further ahead is a clock that was set back, or a damaged value: it does not hold
+// anything back. Without a clock (`now` 0) nothing waits on this.
+inline bool serverBusyAt(const uint32_t now, const uint32_t notBefore) {
+  return now != 0 && notBefore > now && notBefore - now <= kBusyMaxSeconds;
+}
+
 }  // namespace hl
 }  // namespace bookfusion

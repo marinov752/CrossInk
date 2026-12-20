@@ -218,6 +218,42 @@ void setPending(const uint64_t bookId, const bool pending) {
   if (!ok || !writer.commit()) LOG_ERR(TAG, "pending.bin not saved");
 }
 
+// B-M4: "not before" after a 429 / 503. Two clocks: unix seconds in busy.bin (holds across a sleep, needs a
+// trusted clock) and millis() in RAM (holds without a clock, until the device sleeps).
+struct BusyState {
+  bool loaded = false;
+  uint32_t notBefore = 0;  // unix seconds, 0: none
+  bool ramSet = false;
+  unsigned long ramUntilMs = 0;
+};
+BusyState& busyState() {
+  static BusyState state;
+  return state;
+}
+
+void loadBusy(BusyState& state) {
+  if (state.loaded) return;
+  state.loaded = true;
+  const std::string path = io::busyPath();
+  SyncFiles::Reader reader(path.c_str());
+  uint32_t value = 0;
+  if (reader.open() != SyncFiles::Reader::Source::None && reader.pod(value)) state.notBefore = value;
+}
+
+void setServerBusy(const uint32_t seconds) {
+  BusyState& state = busyState();
+  state.loaded = true;
+  state.ramSet = true;
+  state.ramUntilMs = millis() + static_cast<unsigned long>(seconds) * 1000UL;
+  const uint32_t now = nowEpoch();
+  if (now == 0) return;  // no clock: the RAM deadline is all there is
+  state.notBefore = now + seconds;
+  Storage.mkdir(kDir);
+  const std::string path = io::busyPath();
+  SyncFiles::Writer writer(path.c_str());
+  if (!writer.open() || !writer.pod(state.notBefore) || !writer.commit()) LOG_ERR(TAG, "busy.bin not saved");
+}
+
 // Deletion evidence: 16-byte records appended by the ClippingStore hooks (zeroed records are consumed
 // ones). Returns the bytes read so a commit consumes only those (a deletion made during a sliced reconcile
 // is kept).
@@ -817,6 +853,13 @@ void applyNet(NetJob& job) {
     if (!entry.keepList || !entry.listSaved) Storage.remove(io::statePath(entry.bookId, "lst").c_str());
   }
   if (work.lowMemory) logLine(0, net::kLowMemory, "hl:low_memory");
+  if (work.busySeconds != 0) {
+    // B-M4: BookFusion asked to be left alone: automatic syncs wait (serverBusy()).
+    setServerBusy(work.busySeconds);
+    char decision[40];
+    snprintf(decision, sizeof(decision), "hl:server_busy wait=%us", static_cast<unsigned>(work.busySeconds));
+    logLine(0, 0, decision);
+  }
 }
 
 const char* beginReaderReconcile(const NetJob& job, const Epub& epub, OpenBook& book, ClippingStore& store) {
@@ -934,6 +977,23 @@ void dropLists(const NetJob& job) {
   for (uint8_t i = 0; i < job.hl->count && i < kMaxNetBooks; ++i) {
     Storage.remove(io::statePath(job.hl->books[i].bookId, "lst").c_str());
   }
+}
+
+bool serverBusy() {
+  BusyState& state = busyState();
+  loadBusy(state);
+  if (state.ramSet) {
+    if (static_cast<long>(state.ramUntilMs - millis()) > 0) return true;
+    state.ramSet = false;
+  }
+  if (state.notBefore == 0) return false;
+  if (hl::serverBusyAt(nowEpoch(), state.notBefore)) return true;
+  if (nowEpoch() != 0) {
+    // Over (or not a time this device would have stored): forgotten, with its file.
+    state.notBefore = 0;
+    SyncFiles::removeAll(io::busyPath().c_str());
+  }
+  return false;
 }
 
 bool hasPending() {

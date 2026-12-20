@@ -1640,6 +1640,44 @@ TEST(BfhlSync, ABodyThatCouldNotBeBuiltWholeIsNotSent) {
   EXPECT_EQ(onServer(w, "lazy dog"), 1);
 }
 
+// B-M4: how long to leave BookFusion alone after a 429 / 503.
+TEST(BfhlSync, RetryAfterIsReadAsSecondsWithinLimits) {
+  const auto seconds = [](const char* header) {
+    return retryAfterSeconds(header, header ? std::strlen(header) : 0);
+  };
+  EXPECT_EQ(seconds("120"), 120u);
+  EXPECT_EQ(seconds(" 600 "), 600u);
+  EXPECT_EQ(seconds("0"), kBusyMinSeconds);
+  EXPECT_EQ(seconds("5"), kBusyMinSeconds);
+  EXPECT_EQ(seconds("86400"), kBusyMaxSeconds);
+  EXPECT_EQ(seconds("999999999"), kBusyMaxSeconds);
+  EXPECT_EQ(seconds(nullptr), kBusyDefaultSeconds);  // no header (or two)
+  EXPECT_EQ(seconds(""), kBusyDefaultSeconds);
+  EXPECT_EQ(seconds("Wed, 21 Oct 2026 07:28:00 GMT"), kBusyDefaultSeconds);  // the date form
+  EXPECT_EQ(seconds("-5"), kBusyDefaultSeconds);
+  EXPECT_EQ(seconds("soon"), kBusyDefaultSeconds);
+  EXPECT_TRUE(serverBusyStatus(429));
+  EXPECT_TRUE(serverBusyStatus(503));
+  for (const int status : {200, 204, 400, 401, 404, 408, 422, 500, 502, 504, -1, 0}) {
+    EXPECT_FALSE(serverBusyStatus(status)) << status;
+  }
+}
+
+// B-M4: the stored "not before" holds automatic syncs back until it has passed, and never longer than the
+// cap: a clock set back, a damaged value or no clock at all must not stop syncing for good.
+TEST(BfhlSync, TheNotBeforeTimeHoldsOnlyUntilItPassesAndNeverPastTheCap) {
+  const uint32_t now = 1800000000;
+  EXPECT_TRUE(serverBusyAt(now, now + 1));
+  EXPECT_TRUE(serverBusyAt(now, now + 120));
+  EXPECT_TRUE(serverBusyAt(now, now + kBusyMaxSeconds));
+  EXPECT_FALSE(serverBusyAt(now, now));
+  EXPECT_FALSE(serverBusyAt(now, now - 1));
+  EXPECT_FALSE(serverBusyAt(now, 0));
+  EXPECT_FALSE(serverBusyAt(now, now + kBusyMaxSeconds + 1));  // the clock went back, or not a stored value
+  EXPECT_FALSE(serverBusyAt(now, UINT32_MAX));
+  EXPECT_FALSE(serverBusyAt(0, now + 120));  // no clock
+}
+
 // A-M4: nothing is decided from a highlight being absent unless BookFusion's count header says the list is
 // whole: no header (or one that is not a number: -1) and a count that differs from the list, in either
 // direction, hold every create and every DELETE back.

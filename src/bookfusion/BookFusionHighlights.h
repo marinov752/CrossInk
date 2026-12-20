@@ -78,6 +78,9 @@ struct NetWork {
   NetBook books[kMaxNetBooks];
   bool unauthorized = false;
   bool lowMemory = false;
+  // B-M4: BookFusion answered 429 or 503: seconds automatic syncs should wait (0: it did not). The job stops
+  // at that answer; what was not sent stays queued.
+  uint32_t busySeconds = 0;
 };
 
 // ---- worker --------------------------------------------------------------------------------------
@@ -119,6 +122,11 @@ void endSession();
 // chapter passes. True when push work is pending.
 bool refreshOutbox(const Epub& epub, OpenBook& book, ClippingStore& store, uint32_t budgetMs);
 bool hasPending();
+
+// B-M4: BookFusion said "not now" (429 / 503) a short while ago: automatic syncs wait (SyncService::
+// automaticGate()). A manual sync does not. The time is kept in /.crosspoint/bookfusion-hl/busy.bin so it
+// holds across a sleep; without a clock it holds until the device sleeps.
+bool serverBusy();
 
 // Deletion evidence (ClippingStore hooks, m2). 0 when the book has no highlight map.
 uint64_t evidenceFor(const ClippingStore& store, const Clipping& clipping);

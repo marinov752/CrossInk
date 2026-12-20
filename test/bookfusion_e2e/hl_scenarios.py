@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h16).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h17).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -1140,6 +1140,73 @@ def h16_only_highlight_deleted(ctx):
     return res
 
 
+# ---- h17 -----------------------------------------------------------------------------------------------
+
+def h17_server_busy(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h17", "BookFusion answers 429 with Retry-After to a create: the delivery stops at once (one "
+                        "request, not one per highlight), the next automatic sync inside the wait sends nothing, "
+                        "a manual sync goes out and creates both")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    clipsin = []
+    for n, (marker, chap) in enumerate((("Para 4.8: ", 4), ("Para 3.16: ", 3), ("Para 2.20: ", 2))):
+        rng = span(ch[chap], marker, 4, 7)
+        clipsin.append(bfhl.native_clipping(chap, ch[chap].fw_text[rng[0]:rng[1]], TS + 50 + n, rng[0], rng[1],
+                                            "Chapter %d" % chap, 200))
+    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}  # short power press: BookFusion sync now
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    busy = b.route("hl_busy", "POST", b.BASE + "/api/user/highlights", status=429, body={"error": "slow down"},
+                   headers=POST_HEADERS)
+    busy["headers"] = {"Retry-After": "600"}
+
+    base_a = b.make_sd("h17a-busy", open_book=True, settings=settings)
+    bfhl.write_clippings(base_a, b.BOOK_PATH, TITLE, AUTHOR, clipsin)
+    r = routes(position)
+    r["routes"].append(busy)
+    code, log, reqs, _ = b.run_sim(base_a, r, ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_a, "A")
+    posts = [q for q in hreqs(base_a) if q["method"] == "POST" and q["path"] == "/api/user/highlights"]
+    res.ok(len(posts) == 1 and posts[0]["status"] == 429,
+           "A: the first 429 ends the delivery: one create request for three clippings", str(hsummary(posts)))
+    res.ok(any("hl:server_busy wait=600s" in l for l in hl_lines(base_a)), "A: sync.log has hl:server_busy wait=600s",
+           "; ".join(hl_lines(base_a)[-3:]))
+    res.ok(os.path.exists(os.path.join(base_a, "sd", ".crosspoint", "bookfusion-hl", "busy.bin")),
+           "A: the not-before time is on the SD card (busy.bin)")
+    res.ok(101 in bfhl.read_pending(base_a) and len(clips(base_a)) == 3,
+           "A: the three clippings are kept and the book stays queued", str(bfhl.read_pending(base_a)))
+    after = [q for q in reqs if (q.get("t") or 0) > (posts[0].get("t") or 0)] if posts else []
+    res.ok(not [q for q in after if b.is_highlight_request(q)], "A: no highlight request after the 429",
+           str(hsummary([q for q in after if b.is_highlight_request(q)])))
+
+    # B: a second automatic open and exit a few seconds later, BookFusion healthy again: still inside the wait.
+    base_b = b.clone_sd(base_a, "h17b-automatic-waits", open_book=True)
+    b.wait_pull_rate_limit(base_b)
+    code, log, reqs, _ = b.run_sim(base_b, routes(position), ["6000:BACK", "14000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "B")
+    res.ok(not reqs, "B: the automatic open and exit send nothing at all", "%d requests" % len(reqs))
+    res.ok("skip:server_busy" in synclog(base_b), "B: sync.log has skip:server_busy",
+           "; ".join(synclog(base_b).splitlines()[-4:]))
+    res.ok(101 in bfhl.read_pending(base_b) and len(clips(base_b)) == 3, "B: still queued, nothing lost",
+           str(bfhl.read_pending(base_b)))
+
+    # C: a manual sync does not wait.
+    base_c = b.clone_sd(base_b, "h17c-manual", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_c, routes(position), ["3000:POWER", "12000:QUIT"], shots=[(4500, "toast")])
+    common(res, log, reqs, code)
+    note_reqs(res, base_c, "C")
+    posts = creates(hreqs(base_c))
+    res.ok(len(posts) == 3 and all(q["status"] == 201 for q in posts), "C: the manual sync creates all three",
+           str(hsummary(posts)))
+    res.ok(len(bfhl.remote_items(base_c)) == 3 and 101 not in bfhl.read_pending(base_c),
+           "C: BookFusion holds three highlights, nothing is queued",
+           "%d remote, pending %s" % (len(bfhl.remote_items(base_c)), bfhl.read_pending(base_c)))
+    no_text_leak(res, base_c, log, [c["text"] for c in clipsin])
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
                 h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
-                h13_unreadable_map, h14_oversize, h15_list_too_large, h16_only_highlight_deleted]
+                h13_unreadable_map, h14_oversize, h15_list_too_large, h16_only_highlight_deleted,
+                h17_server_busy]

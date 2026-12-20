@@ -26,6 +26,7 @@ inline std::string statePath(const uint64_t bookId, const char* extension) {
 }
 
 inline std::string pendingPath() { return std::string(kDir) + "/pending.bin"; }
+inline std::string busyPath() { return std::string(kDir) + "/busy.bin"; }
 
 class FileSource final : public hl::ByteSource {
  public:

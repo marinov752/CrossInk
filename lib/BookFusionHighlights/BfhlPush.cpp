@@ -258,6 +258,14 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
   return out.ops.size();
 }
 
+uint32_t retryAfterSeconds(const char* header, const size_t length) {
+  const long seconds = parseTotalCount(header, length);  // one plain number, or -1
+  if (seconds < 0) return kBusyDefaultSeconds;
+  if (static_cast<unsigned long>(seconds) < kBusyMinSeconds) return kBusyMinSeconds;
+  if (static_cast<unsigned long>(seconds) > kBusyMaxSeconds) return kBusyMaxSeconds;
+  return static_cast<uint32_t>(seconds);
+}
+
 void setPushJsonAllocatorForTest(void* allocator) { bodyAllocator = static_cast<ArduinoJson::Allocator*>(allocator); }
 
 void scanList(ListParser& parser, ByteSource& source, BookPush& push, const bool httpOk, const long totalCount,

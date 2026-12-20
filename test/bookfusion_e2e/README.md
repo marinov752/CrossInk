@@ -64,6 +64,7 @@ firmware's source codepoints and BookFusion's UTF-16 units, style and script tex
 | h14 | One BookFusion highlight whose note is larger than the list parser's 24 KiB element buffer: it is kept as `RemoteUnplaced/Oversize` and left alone on BookFusion, the other highlight is imported, the list counts as complete and a new clipping is still created. |
 | h15 | A list over the device's limits: 2001 highlights (the cap is 2000) and a reply over 6 MiB. `sync.log` names the outcome `list_too_large`, every search is the plain full-list request (BookFusion has no second page), nothing is created or deleted, and the create of the clipping made on the device waits in the map. |
 | h16 | The book's only highlight is deleted on BookFusion (every list is empty, which counts as suspicious): four automatic opens remove nothing, the third one asks on the status line (`deleted there, sync now to remove: 1`), and a manual sync then removes the clipping after writing its recovery line; nothing is sent to BookFusion. |
+| h17 | BookFusion answers 429 with `Retry-After: 600` to a create: the delivery stops at that answer (one create request for three clippings), `sync.log` has `hl:server_busy wait=600s` and the time is kept in `bookfusion-hl/busy.bin`; a second automatic open and exit inside the wait sends nothing (`skip:server_busy`); a manual sync goes out and creates all three. |
 
 Highlight requests (`/api/user/highlights*`) are answered by the mock's built-in highlight store (empty unless a
 scenario seeds `"highlights"` in its routes; see `mock_bookfusion.py` for faults and the store dump). The stage-1
@@ -159,7 +160,7 @@ The pinned simulator (`.pio/libdeps/x4-pro-simulator/simulator`) has no screen-t
 ## Files
 
 - `e2e.py`: the scenarios and their checks.
-- `hl_scenarios.py`: the stage-2 scenarios (h01-h16).
+- `hl_scenarios.py`: the stage-2 scenarios (h01-h17).
 - `bfhl.py`: the clipping store, highlight map, evidence, pending and recovery formats; the fingerprints and
   note hashes; the fixture text model (source codepoints and UTF-16 offsets, prefix and suffix).
 - `make_fixture_hl_epub.py`: the highlight fixture (`fixture-hl.epub`: a chapter with a body `<style>` and
