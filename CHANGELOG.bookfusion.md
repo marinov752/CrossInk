@@ -168,3 +168,5 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - The "BookFusion: sync now" and "BookFusion: sync & sleep" shortcuts keep working after the next CrossInk merge.
   They were saved in the settings as the numbers CrossInk gives its own next two shortcut actions; they now use
   reserved numbers. Shortcuts you already set are moved over once when the settings are loaded.
+- The support information export shows the version of a release of this fork (for example 2.0.0.1) instead of
+  "unknown".

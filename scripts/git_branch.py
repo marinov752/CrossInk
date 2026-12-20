@@ -188,7 +188,8 @@ def inject_version(env):
         if os.environ.get('CROSSINK_RELEASE_VERSION') and not os.environ.get('CROSSINK_RC_HASH')
         else get_crossink_version(project_dir)
     )
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", canonical_version):
+    # Three numeric parts, or four: the BookFusion fork releases <CrossInk version>.<build> (2.0.0.1).
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", canonical_version):
         canonical_version = "unknown"
     sdk_sha = run_git_value(os.path.join(project_dir, "freeink-sdk"), ["rev-parse", "HEAD"], "SDK SHA")
     if not re.fullmatch(r"[0-9a-f]{40}", sdk_sha):

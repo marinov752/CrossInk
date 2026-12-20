@@ -173,5 +173,59 @@ class ReleaseVersionTest(unittest.TestCase):
         self.assertIn("::error::", bad.stderr)
 
 
+class SupportVersionTest(unittest.TestCase):
+    """B-L15: the support export names a fork release (four parts) instead of "unknown"."""
+
+    def support_version(self, release):
+        captured = {}
+
+        class Env(dict):
+            """The parts of the SCons environment scripts/git_branch.py uses."""
+
+            def __init__(self):
+                super().__init__(PROJECT_DIR=ROOT, PIOENV="x4-pro")
+                self.middleware = []
+
+            def Append(self, **kwargs):
+                captured.update(dict(d for d in kwargs.get("CPPDEFINES", []) if isinstance(d, tuple)))
+
+            def Clone(self):
+                return self
+
+            def Object(self, node):
+                return node
+
+            def AddBuildMiddleware(self, callback, pattern):
+                self.middleware.append(callback)
+
+        env = Env()
+        saved = dict(os.environ)
+        os.environ.pop("CROSSINK_RC_HASH", None)
+        os.environ["CROSSINK_RELEASE_VERSION"] = release
+        try:
+            with open(os.devnull, "w") as quiet:
+                stdout, sys.stdout = sys.stdout, quiet
+                try:
+                    module = runpy.run_path(os.path.join(ROOT, "scripts/git_branch.py"))
+                    module["inject_version"](env)
+                    for callback in env.middleware:
+                        callback(env, "BuildInfo.cpp")
+                finally:
+                    sys.stdout = stdout
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        return captured.get("CROSSINK_SUPPORT_VERSION", "").replace("\\", "").strip('"')
+
+    def test_fork_release_version_is_reported(self):
+        self.assertEqual(self.support_version("2.0.0.1"), "2.0.0.1")
+        self.assertEqual(self.support_version("v2.0.1.12"), "2.0.1.12")
+
+    def test_upstream_style_and_private_versions_as_before(self):
+        self.assertEqual(self.support_version("2.0.0"), "2.0.0")
+        self.assertEqual(self.support_version("2.0.0.1.5"), "unknown")
+        self.assertEqual(self.support_version("PRIVATE_VERSION"), "unknown")
+
+
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]], verbosity=1)

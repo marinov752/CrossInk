@@ -169,6 +169,10 @@ class BuildIdentityTest(unittest.TestCase):
         for release, rc, expected in (("1.6.2", "", "1.6.2"),
                                        ("v1.6.3", "", "1.6.3"),
                                        ("1.6.2", "abc123", "1.6.1"),
+                                       # CrossInk BookFusion fork releases: <CrossInk version>.<build>.
+                                       ("2.0.0.1", "", "2.0.0.1"),
+                                       ("v2.0.0.12", "", "2.0.0.12"),
+                                       ("2.0.0.1.5", "", "unknown"),
                                        ("PRIVATE_VERSION", "", "unknown")):
             with patch.dict(os.environ, {"CROSSINK_RELEASE_VERSION": release, "CROSSINK_RC_HASH": rc}):
                 env = Env("default")
