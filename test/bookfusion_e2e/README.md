@@ -61,6 +61,12 @@ firmware's source codepoints and BookFusion's UTF-16 units, style and script tex
 | h11 | Settings > BookFusion shows "Highlights & notes" and the row toggles it Off; a manual reader sync that imports reports "BookFusion: synced · highlights: 1"; the Home BOOKFUSION_SYNC that sends a clipping names the highlights. |
 | h12 | Note editor: an imported note shows under its clipping (detail view); clipping menu > Note > keyboard edits it and leaving the book PATCHes it once; a note typed for a clipping waiting to be sent (closeSync=Manual) goes out with its POST from the Home BOOKFUSION_SYNC, whose status names the highlight. |
 
+Security (`sec_scenarios.py`).
+
+| id  | what is checked |
+|-----|-----------------|
+| x01 | Settings > BookFusion > Sign out > "Sign out": no request; `bookfusion.json` holds no token, account id or user name; `/.crosspoint/bookfusion`, `bookfusion-hl` (maps, unsent changes) and `bookfusion-recovery` (note text) are gone, a folder with a similar name stays; no error status. Screen: the confirmation, which says that positions and notes not sent yet are removed. |
+
 Highlight requests (`/api/user/highlights*`) are answered by the mock's built-in highlight store (empty unless a
 scenario seeds `"highlights"` in its routes; see `mock_bookfusion.py` for faults and the store dump). The stage-1
 scenarios run with "Highlights & notes" On; `run_sim()` returns only the other requests, and

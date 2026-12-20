@@ -53,6 +53,7 @@ class HalStorage {
     files.clear();
     dirs.clear();
     failRemoveDir = false;
+    failRemoveDirOf.clear();
   }
 
   bool mkdir(const char* path, bool = true) {
@@ -81,7 +82,7 @@ class HalStorage {
   }
   // Recursive, like HalStorage::removeDir on the device.
   bool removeDir(const char* path) {
-    if (failRemoveDir || !exists(path) || files.count(path)) return false;
+    if (failRemoveDir || failRemoveDirOf == path || !exists(path) || files.count(path)) return false;
     const std::string prefix = std::string(path) + "/";
     for (auto it = files.begin(); it != files.end();) {
       it = it->first.compare(0, prefix.size(), prefix) == 0 ? files.erase(it) : std::next(it);
@@ -113,6 +114,7 @@ class HalStorage {
   }
   bool hasFile(const std::string& path) const { return files.count(path) > 0; }
   bool failRemoveDir = false;
+  std::string failRemoveDirOf;  // only this folder cannot be removed
 
  private:
   std::map<std::string, std::string> files;

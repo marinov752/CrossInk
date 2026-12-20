@@ -9,16 +9,19 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TrustedTime.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <string_view>
 #include <utility>
 
 #include "BookFusionAuthActivity.h"
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "activities/util/ConfirmationActivity.h"
+#include "bookfusion/BookFusionHighlights.h"
 #include "bookfusion/BookFusionHooks.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
@@ -31,6 +34,11 @@ namespace fui = freeink::ui;
 
 namespace {
 constexpr const char* TAG = "BFSET";
+// Sign-out (BookFusionStore, which cannot include src/) deletes the folders the highlight sync writes.
+static_assert(std::string_view(BookFusionStore::HIGHLIGHT_DIR) == bookfusion::hlsync::kDir,
+              "sign-out must delete the highlight maps");
+static_assert(std::string_view(BookFusionStore::RECOVERY_DIR) == bookfusion::hlsync::kRecoveryDir,
+              "sign-out must delete the recovery file");
 // Plugin Hub "BookFusion" plugin: folder name and its token file (device.json
 // declares token {file: "token.json", path: "token"}).
 constexpr const char* PLUGIN_NAME = "bookfusion";
@@ -358,7 +366,11 @@ void BookFusionSettingsActivity::confirmSignOut() {
       // A delivery started on Home may still be running: stop it first, so
       // its results cannot land in the signed-out (or the next) account.
       bookfusion::cancelNetworkAndWait();
-      if (!BOOKFUSION_STORE.signOut()) LOG_ERR(TAG, "Sign-out did not finish cleanly");
+      // A failed wipe leaves sync state, notes or the recovery file on the card: say so on this screen
+      // (the Last sync row), not only in the log.
+      const int64_t now = trustedtime::trustedNow();
+      if (!BOOKFUSION_STORE.signOut(tr(STR_BOOKFUSION_SIGN_OUT_INCOMPLETE), static_cast<uint32_t>(now > 0 ? now : 0)))
+        LOG_ERR(TAG, "Sign-out did not finish cleanly");
     }
     refresh();
     requestUpdate();

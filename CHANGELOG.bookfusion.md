@@ -111,6 +111,9 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - All BookFusion folders on the card (`/.crosspoint/bookfusion`, `bookfusion-hl`, `bookfusion-recovery`) are closed
   to File Transfer and to plugins, also with "Show hidden files" on. Before, only the sign-in file was; a device on
   the same Wi-Fi could read note text or change the sync records. `bookfusion/sync.log` stays readable.
+- Sign out now also deletes the highlight sync records and the recovery file with note text. The confirmation says
+  that positions and notes not sent yet are removed from the device. If some files cannot be deleted, the Last
+  sync line says so (the sign-in itself is removed first in every case).
 
 ### Changed
 

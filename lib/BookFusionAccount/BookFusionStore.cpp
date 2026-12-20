@@ -159,25 +159,42 @@ bool BookFusionStore::signIn(const std::string& newToken, const int64_t newAccou
   return true;
 }
 
-bool BookFusionStore::signOut() {
+bool BookFusionStore::signOut(const char* incompleteStatus, const uint32_t epoch) {
   ensureLoaded();
   clearSession();
   bool ok = true;
+  // The token goes first: whatever fails below, the card no longer holds the sign-in.
   if (!saveToFile()) {
     LOG_ERR("BFS", "Cannot save the BookFusion sign-out");
     ok = false;
   }
   if (!wipeBookStates()) ok = false;
+  if (!wipeHighlightData()) ok = false;
+  if (!ok && incompleteStatus && incompleteStatus[0] != '\0') {
+    assignBounded(lastStatus, incompleteStatus, MAX_STATUS_LEN);
+    lastStatusEpoch = epoch;
+    if (!saveToFile()) LOG_ERR("BFS", "Cannot save the sign-out status");
+  }
   return ok;
 }
 
-bool BookFusionStore::wipeBookStates() {
-  if (!Storage.exists(STATE_DIR)) return true;
-  if (!Storage.removeDir(STATE_DIR)) {
-    LOG_ERR("BFS", "Cannot delete %s", STATE_DIR);
+namespace {
+bool wipeDir(const char* dir) {
+  if (!Storage.exists(dir)) return true;
+  if (!Storage.removeDir(dir)) {
+    LOG_ERR("BFS", "Cannot delete %s", dir);
     return false;
   }
   return true;
+}
+}  // namespace
+
+bool BookFusionStore::wipeBookStates() { return wipeDir(STATE_DIR); }
+
+bool BookFusionStore::wipeHighlightData() {
+  const bool maps = wipeDir(HIGHLIGHT_DIR);
+  const bool recovery = wipeDir(RECOVERY_DIR);
+  return maps && recovery;
 }
 
 void BookFusionStore::setOpenSync(const BookFusionOpenSync value) {
