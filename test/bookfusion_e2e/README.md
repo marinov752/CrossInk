@@ -66,6 +66,7 @@ Security (`sec_scenarios.py`).
 | id  | what is checked |
 |-----|-----------------|
 | x01 | Settings > BookFusion > Sign out > "Sign out": no request; `bookfusion.json` holds no token, account id or user name; `/.crosspoint/bookfusion`, `bookfusion-hl` (maps, unsent changes) and `bookfusion-recovery` (note text) are gone, a folder with a similar name stays; no error status. Screen: the confirmation, which says that positions and notes not sent yet are removed. |
+| x02 | Recovery file cap: with `removed-clippings.jsonl` just under 256 KiB and an older generation present, a replaced device note (the h04 flow) starts a new file holding only that line; the previous file is kept whole as `removed-clippings.1.jsonl`, the generation before it is gone, both files are within the limit, the rotation is logged without text. |
 
 Highlight requests (`/api/user/highlights*`) are answered by the mock's built-in highlight store (empty unless a
 scenario seeds `"highlights"` in its routes; see `mock_bookfusion.py` for faults and the store dump). The stage-1

@@ -45,6 +45,11 @@ namespace hlsync {
 inline constexpr char kDir[] = "/.crosspoint/bookfusion-hl";
 inline constexpr char kRecoveryDir[] = "/.crosspoint/bookfusion-recovery";
 inline constexpr char kRecoveryFile[] = "/.crosspoint/bookfusion-recovery/removed-clippings.jsonl";
+// The recovery file holds note and clipping text in plain form, so it does not grow without limit: a file
+// that would pass kRecoveryMaxBytes becomes the one older generation (replacing the previous one) and a new
+// file starts. At most about twice this much text stays on the card.
+inline constexpr char kRecoveryOldFile[] = "/.crosspoint/bookfusion-recovery/removed-clippings.1.jsonl";
+inline constexpr size_t kRecoveryMaxBytes = 256 * 1024;
 inline constexpr size_t kMaxNetBooks = 2;
 inline constexpr size_t kMaxListBytes = 6 * 1024 * 1024;
 // Time the outbox refresh may spend on chapter passes (design 4.7; a pass already started finishes).

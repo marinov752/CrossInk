@@ -114,6 +114,8 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - Sign out now also deletes the highlight sync records and the recovery file with note text. The confirmation says
   that positions and notes not sent yet are removed from the device. If some files cannot be deleted, the Last
   sync line says so (the sign-in itself is removed first in every case).
+- The recovery file (`bookfusion-recovery/removed-clippings.jsonl`) no longer grows without limit: at 256 KB it
+  becomes `removed-clippings.1.jsonl` (replacing the previous one) and a new file starts.
 
 ### Changed
 

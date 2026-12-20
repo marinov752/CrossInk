@@ -68,4 +68,69 @@ def x01_sign_out_wipe(ctx):
     return res
 
 
-SEC_SCENARIOS = [x01_sign_out_wipe]
+# ---- x02 -----------------------------------------------------------------------------------------------
+
+def x02_recovery_cap(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("x02", "Recovery file cap: a file at the limit becomes the one older generation, the new line "
+                        "starts a new file, and the generation before that is dropped")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    rng = h.span(ch[2], "Para 2.20: ", 5, 8)
+    r1 = h.remote_item(7101, 2, ch[2], rng, note="first note")
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base_a = b.make_sd("x02a-import", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_a, h.routes(position, [r1]), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+
+    # The device edits the note (as the note editor stores it) and sends it.
+    base_b = b.clone_sd(base_a, "x02b-local-edit", open_book=True)
+    m = bfhl.read_map(base_b, 101)
+    h.entry_for(m, 7101)["note"] = "device note"
+    m["generation"] += 1
+    bfhl.write_map(base_b, 101, m)
+    b.wait_pull_rate_limit(base_b)
+    items, next_id = h.carried(base_a)
+    code, log, reqs, _ = b.run_sim(base_b, h.routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+
+    # The recovery file is 20 bytes under the limit, and an older generation exists. BookFusion then
+    # replaces the device's note, which writes one more line.
+    base_c = b.clone_sd(base_b, "x02c-rotate", open_book=True)
+    filler_line = json.dumps({"at": 1, "kind": "note", "book_id": 101, "note": "filler " + "x" * 200}) + "\n"
+    filler = filler_line * (RECOVERY_MAX // len(filler_line) - 1)
+    filler += json.dumps({"kind": "note", "pad": "x" * (RECOVERY_MAX - 20 - len(filler) - 31)}) + "\n"
+    assert RECOVERY_MAX - 40 < len(filler) <= RECOVERY_MAX, len(filler)
+    put(base_c, bfhl.RECOVERY, filler)
+    put(base_c, RECOVERY_OLD, json.dumps({"kind": "note", "book_id": 101, "note": "oldest generation"}) + "\n")
+
+    def remote_edit(items_):
+        for i in items_:
+            if i["id"] == 7101:
+                i["note"], i["updated_at"] = "changed on BookFusion", "2026-12-17T18:00:00.000Z"
+        return items_
+
+    b.wait_pull_rate_limit(base_c)
+    items, next_id = h.carried(base_b, remote_edit)
+    code, log, reqs, _ = b.run_sim(base_c, h.routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    rec = bfhl.read_recovery(base_c)
+    res.ok(len(rec) == 1 and rec[0].get("kind") == "note_replaced" and rec[0].get("note") == "device note",
+           "the new file holds exactly the new line (the replaced device note)",
+           str([(r.get("kind"), len(r.get("note", ""))) for r in rec[:3]]) + " of %d lines" % len(rec))
+    old = b.sd_text(base_c, RECOVERY_OLD) or ""
+    res.ok(old == filler, "the previous file is kept whole as removed-clippings.1.jsonl",
+           "%d bytes, expected %d" % (len(old), len(filler)))
+    res.ok("oldest generation" not in old, "the generation before that is gone")
+    sizes = [os.path.getsize(sd_path(base_c, p)) for p in (bfhl.RECOVERY, RECOVERY_OLD)]
+    res.ok(all(s <= RECOVERY_MAX for s in sizes), "both files are within the limit (%d bytes)" % RECOVERY_MAX,
+           str(sizes))
+    res.ok(bool(b.grep(log, r"Recovery file rotated")), "the rotation is logged (size only)",
+           "; ".join(b.grep(log, r"Recovery file")))
+    e = h.entry_for(bfhl.read_map(base_c, 101), 7101)
+    res.ok(e is not None and e["note"] == "changed on BookFusion", "the note itself still follows BookFusion",
+           str(e and e["note"]))
+    h.no_text_leak(res, base_c, log, ["device note", "changed on BookFusion", "oldest generation"])
+    return res
+
+
+SEC_SCENARIOS = [x01_sign_out_wipe, x02_recovery_cap]

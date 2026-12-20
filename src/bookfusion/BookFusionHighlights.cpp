@@ -198,6 +198,25 @@ bool evidenceBook(const std::string& bookPath, uint64_t& bookId) {
   return true;
 }
 
+// Makes room for a line of `lineSize` bytes (kRecoveryMaxBytes). A rotation that fails only costs the cap:
+// the line is still appended to the file as it is.
+void rotateRecovery(const size_t lineSize) {
+  HalFile current = Storage.open(kRecoveryFile, O_RDONLY);
+  if (!current) return;
+  const size_t size = current.size();
+  current.close();
+  if (size == 0 || size + lineSize <= kRecoveryMaxBytes) return;
+  if (Storage.exists(kRecoveryOldFile) && !Storage.remove(kRecoveryOldFile)) {
+    LOG_ERR(TAG, "Older recovery file not removed");
+    return;
+  }
+  if (!Storage.rename(kRecoveryFile, kRecoveryOldFile)) {
+    LOG_ERR(TAG, "Recovery file not rotated");
+    return;
+  }
+  LOG_INF(TAG, "Recovery file rotated at %u bytes", static_cast<unsigned>(size));
+}
+
 // One JSON line in the recovery file, synced to SD. False when it is not there (the caller keeps what it
 // would have removed).
 bool appendRecovery(const uint64_t bookId, const char* kind, const uint32_t remoteId, const std::string* text,
@@ -219,6 +238,7 @@ bool appendRecovery(const uint64_t bookId, const char* kind, const uint32_t remo
   }
   line += '\n';
   Storage.mkdir(kRecoveryDir);
+  rotateRecovery(line.size());
   HalFile file = Storage.open(kRecoveryFile, O_WRONLY | O_CREAT);
   const bool ok = file && file.seek(file.size()) &&
                   file.write(reinterpret_cast<const uint8_t*>(line.data()), line.size()) == line.size() && file.sync();
