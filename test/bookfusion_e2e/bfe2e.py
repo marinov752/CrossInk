@@ -266,22 +266,68 @@ def ink_at_side_edges(bmp, margin=6):
     return dark(range(margin)), dark(range(width - margin, width))
 
 
-def ensure_cert():
-    certdir = os.path.join(WORK, "cert")
-    if not os.path.exists(os.path.join(certdir, "cert.pem")):
-        os.makedirs(certdir, exist_ok=True)
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj",
-                        "/CN=www.bookfusion.com", "-keyout", os.path.join(certdir, "key.pem"), "-out",
-                        os.path.join(certdir, "cert.pem")], check=True, capture_output=True)
-    return certdir
+CERT_KINDS = ("good", "wrong-ca", "wrong-host")
+
+
+def _openssl(*args):
+    subprocess.run(["openssl"] + list(args), check=True, capture_output=True)
+
+
+def _make_ca(folder, name):
+    os.makedirs(folder, exist_ok=True)
+    _openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=" + name,
+             "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-keyout", os.path.join(folder, "ca.key"), "-out", os.path.join(folder, "ca.pem"))
+
+
+def _make_leaf(folder, ca_folder, hosts):
+    """A server certificate for `hosts` signed by the CA in ca_folder: folder/cert.pem + key.pem."""
+    os.makedirs(folder, exist_ok=True)
+    csr = os.path.join(folder, "leaf.csr")
+    ext = os.path.join(folder, "leaf.ext")
+    with open(ext, "w") as f:
+        f.write("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
+                "extendedKeyUsage=serverAuth\nsubjectAltName=%s\n" % ",".join("DNS:" + h for h in hosts))
+    _openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=" + hosts[0], "-keyout",
+             os.path.join(folder, "key.pem"), "-out", csr)
+    _openssl("x509", "-req", "-in", csr, "-CA", os.path.join(ca_folder, "ca.pem"), "-CAkey",
+             os.path.join(ca_folder, "ca.key"), "-CAcreateserial", "-days", "3650", "-extfile", ext, "-out",
+             os.path.join(folder, "cert.pem"))
+
+
+def ensure_cert(kind="good"):
+    """Certificates for the mock, made once per work folder with a test authority that exists only there. The
+    simulator is told to trust that authority alone (CROSSINK_SIM_BF_CA_FILE = test_ca_file()); the device
+    build never does. Kinds (the folder returned holds cert.pem and key.pem for the mock):
+      good        www.bookfusion.com, signed by the test authority
+      wrong-ca    www.bookfusion.com, signed by another authority the simulator does not trust
+      wrong-host  signed by the test authority, but for another host name"""
+    assert kind in CERT_KINDS, kind
+    root = os.path.join(WORK, "cert-v2")
+    if not os.path.exists(os.path.join(root, "done")):
+        if os.path.exists(root):
+            shutil.rmtree(root)
+        _make_ca(os.path.join(root, "ca"), "CrossInk e2e test authority")
+        _make_ca(os.path.join(root, "other-ca"), "CrossInk e2e untrusted authority")
+        _make_leaf(os.path.join(root, "good"), os.path.join(root, "ca"), ["www.bookfusion.com", "bookfusion.com"])
+        _make_leaf(os.path.join(root, "wrong-ca"), os.path.join(root, "other-ca"),
+                   ["www.bookfusion.com", "bookfusion.com"])
+        _make_leaf(os.path.join(root, "wrong-host"), os.path.join(root, "ca"), ["mock.bookfusion.invalid"])
+        open(os.path.join(root, "done"), "w").close()
+    return os.path.join(root, kind)
+
+
+def test_ca_file():
+    ensure_cert()
+    return os.path.join(WORK, "cert-v2", "ca", "ca.pem")
 
 
 def run_sim(base, routes, script, shots=(), timeout=90, extra_env=None, after_wake=None, after_wake_shots=(),
-            watch=()):
+            watch=(), cert="good"):
     """Runs the simulator for one scenario. `script`: list of "ms:ACTION" items; `shots`: list of
     (ms, name); `watch`: SD paths whose successive contents are recorded while the simulator runs
-    (snapshots[path] = [(seconds since start, text), ...]). Returns (exit_code, log_text, requests,
-    snapshots)."""
+    (snapshots[path] = [(seconds since start, text), ...]); `cert`: the certificate the mock presents
+    (ensure_cert). Returns (exit_code, log_text, requests, snapshots)."""
     routes_path = os.path.join(base, "routes.json")
     write_json(routes_path, routes)
     req_log = os.path.join(base, "requests.jsonl")
@@ -296,6 +342,8 @@ def run_sim(base, routes, script, shots=(), timeout=90, extra_env=None, after_wa
         "CROSSPOINT_SIM_SCREENSHOTS": ";".join("%d:%s" % (ms, os.path.join(base, "shots", n + ".bmp"))
                                                for ms, n in shots),
         "CROSSPOINT_SIM_HTTP_PORT": "18080",
+        # The only authority the simulator accepts for www.bookfusion.com (src/bookfusion/BookFusionTls.cpp).
+        "CROSSINK_SIM_BF_CA_FILE": test_ca_file(),
     })
     if after_wake is not None:
         env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_WAKE"] = ";".join(after_wake)
@@ -304,7 +352,7 @@ def run_sim(base, routes, script, shots=(), timeout=90, extra_env=None, after_wa
     env.update(extra_env or {})
     log_path = os.path.join(base, "sim.log")
     cmd = ["unshare", "-rmn", sys.executable, os.path.join(HERE, "netns_run.py"), "--routes", routes_path, "--log",
-           req_log, "--certdir", ensure_cert(), "--timeout", str(timeout), "--", SIM_BIN]
+           req_log, "--certdir", ensure_cert(cert), "--timeout", str(timeout), "--", SIM_BIN]
     snapshots = {rel: [] for rel in watch}
     started = time.time()
     with open(log_path, "w") as out:

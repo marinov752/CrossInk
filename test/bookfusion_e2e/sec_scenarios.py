@@ -133,4 +133,128 @@ def x02_recovery_cap(ctx):
     return res
 
 
-SEC_SCENARIOS = [x01_sign_out_wipe, x02_recovery_cap]
+# ---- x03 / x04: the connection --------------------------------------------------------------------------
+
+POSITION_URL = b.position_url()
+POST_HEADERS = dict(b.AUTH_HEADERS, **{"Content-Type": "application/json"})
+READ_AND_LEAVE = ["4000:DOWN", "5500:BACK", "11000:QUIT"]  # one page forward, back to Home (as s04)
+REFUSED = r"BookFusion connection failed: .*certificate was refused"
+
+
+def position_routes():
+    """No position on BookFusion yet; a POST is accepted."""
+    get = b.route("get", "GET", POSITION_URL, status=404, body={})
+    post = b.route("post", "POST", POSITION_URL, body={"updated_at": "2026-12-17T16:00:00Z"}, headers=POST_HEADERS)
+    return {"unmatched": "fail", "routes": [get, post]}
+
+
+def all_requests(base):
+    return b.read_requests(os.path.join(base, "requests.jsonl"))
+
+
+def book_state(base):
+    return b.read_sd_json(base, "/.crosspoint/bookfusion/book_%d.json" % b.BOOK_ID) or {}
+
+
+def pending_ids(base):
+    doc = b.read_sd_json(base, "/.crosspoint/bookfusion/pending.json")
+    return [str(i) for i in (doc or {}).get("ids", [])]
+
+
+def nothing_sent(res, base, log, label):
+    """The mock saw no request at all (so no token and no note text left the device), and the log says why."""
+    got = all_requests(base)
+    res.ok(not got, "%s: no request reaches the server (the token is never sent)" % label,
+           "; ".join("%s %s" % (r["method"], r["path"]) for r in got))
+    pending = (book_state(base).get("pending") or {}).get("cfi")
+    res.ok(bool(pending) and pending_ids(base) == ["101"],
+           "%s: reading went on and the page read is kept for the next sync" % label,
+           "pending cfi %s, pending.json %s" % (pending, pending_ids(base)))
+    return pending
+
+
+def delivered_later(res, common, src_base, name, pending, label):
+    """The same card against the real (test-authority) certificate: the kept position is sent."""
+    base = b.clone_sd(src_base, name, open_book=True)
+    b.wait_pull_rate_limit(base)
+    code, log, reqs, _ = b.run_sim(base, position_routes(), ["5500:BACK", "11000:QUIT"])
+    common(res, log, reqs, code)
+    posts = [r for r in reqs if r["method"] == "POST"]
+    res.ok(len(posts) == 1 and (posts[0]["json"] or {}).get("cfi") == pending,
+           "%s: with the trusted certificate the kept position is delivered (one POST, same cfi)" % label,
+           "%d POSTs, cfi %s" % (len(posts), posts and (posts[0]["json"] or {}).get("cfi")))
+    res.ok(pending_ids(base) == [] and "pending" not in book_state(base), "%s: nothing left pending" % label,
+           "pending.json %s" % pending_ids(base))
+    res.ok(not b.grep(log, REFUSED), "%s: no certificate refusal in the log" % label)
+
+
+def x03_certificate(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("x03", "Certificate check: a certificate from another authority, or for another host name, "
+                        "makes every BookFusion request fail before anything is sent; the trusted one works")
+    # A: the right host name, signed by an authority the device does not trust (a fake hotspot).
+    base_a = b.make_sd("x03a-wrong-authority", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_a, position_routes(), READ_AND_LEAVE, cert="wrong-ca")
+    common(res, log, reqs, code)
+    pending = nothing_sent(res, base_a, log, "other authority")
+    refused = b.grep(log, REFUSED)
+    res.ok(len(refused) >= 2, "other authority: the open pull and the exit delivery are both refused, with the "
+                               "reason in the log", "%d log lines" % len(refused))
+    # Like any other failed connection, it is retried later (sync.log: http=-1 retry_later).
+    sync_log = b.sd_text(base_a, "/.crosspoint/bookfusion/sync.log") or ""
+    res.ok(bool(re.search(r" open book=101 http=-1 retry_later", sync_log)) and
+           bool(re.search(r" deliver book=101 http=-1 retry_later", sync_log)),
+           "other authority: sync.log records both jobs as failed connections to retry",
+           "; ".join(l[:60] for l in sync_log.splitlines()))
+    res.ok(not (b.read_sd_json(base_a, "/.crosspoint/bookfusion.json") or {}).get("needsRelink"),
+           "other authority: the sign-in is kept (no 'sign in again')")
+    delivered_later(res, common, base_a, "x03b-trusted-again", pending, "afterwards")
+
+    # C: signed by the trusted authority, but the certificate names another host.
+    base_c = b.make_sd("x03c-wrong-host", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_c, position_routes(), READ_AND_LEAVE, cert="wrong-host")
+    common(res, log, reqs, code)
+    nothing_sent(res, base_c, log, "other host name")
+    res.ok(len(b.grep(log, REFUSED)) >= 2, "other host name: refused, with the reason in the log",
+           "%d log lines" % len(b.grep(log, REFUSED)))
+
+    # D: sign-in. The device code request is refused too, so no code or QR from a fake server is shown.
+    base_d = b.make_sd("x03d-sign-in", store=b.store_json(signed_in=False))
+    unauth = {"Accept": "application/json; api_version=10", "Content-Type": "application/json"}
+    r = {"unmatched": "fail", "routes": [b.route("device", "POST", b.BASE + "/api/user/auth/device", body={
+        "device_code": "e2e-device-code-0123456789", "user_code": "WXYZ-2345",
+        "verification_uri": "https://www.bookfusion.com/device", "expires_in": 600, "interval": 2}, headers=unauth)]}
+    code, log, reqs, _ = b.run_sim(base_d, r, ctx["SETTINGS_PATH"] + ["7500:" + TAP_BF_ROW2, "14000:QUIT"],
+                                   shots=[(12000, "sign-in-refused")], cert="wrong-ca")
+    common(res, log, reqs, code)
+    res.ok(not all_requests(base_d), "sign-in: the device-code request is not sent to the untrusted server",
+           "%d requests" % len(all_requests(base_d)))
+    res.ok(bool(b.grep(log, REFUSED)), "sign-in: refused, with the reason in the log")
+    res.ok("token_obf" not in (b.read_sd_json(base_d, "/.crosspoint/bookfusion.json") or {}),
+           "sign-in: nothing is stored")
+    res.note("screenshot: %s/shots/sign-in-refused.png (the sign-in screen reports the failure, no code or QR)"
+             % base_d)
+    return res
+
+
+def x04_clock(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("x04", "Clock: with the clock not set no BookFusion request is sent (one bounded wait for the "
+                        "network time, the reason in the log); with the clock set the kept position is sent")
+    base_a = b.make_sd("x04a-clock-not-set", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_a, position_routes(), ["4000:DOWN", "15000:BACK", "21000:QUIT"],
+                                   extra_env={"CROSSINK_SIM_BF_CLOCK_EPOCH": "0"}, timeout=60)
+    common(res, log, reqs, code)
+    pending = nothing_sent(res, base_a, log, "clock not set")
+    waits = b.grep(log, r"Clock not set: waiting up to 8000 ms")
+    not_sent = b.grep(log, r"BookFusion request not sent: the clock is not set")
+    res.ok(len(waits) == 1, "clock not set: one wait for the network time, not one per request",
+           "%d waits" % len(waits))
+    res.ok(len(not_sent) >= 2, "clock not set: every request is refused with the reason in the log",
+           "%d log lines" % len(not_sent))
+    res.ok(not b.grep(log, REFUSED), "clock not set: no connection was tried")
+    delivered_later(res, common, base_a, "x04b-clock-set", pending, "clock set")
+    return res
+
+
+SEC_SCENARIOS = [x01_sign_out_wipe, x02_recovery_cap, x03_certificate, x04_clock]

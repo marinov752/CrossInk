@@ -61,12 +61,17 @@ firmware's source codepoints and BookFusion's UTF-16 units, style and script tex
 | h11 | Settings > BookFusion shows "Highlights & notes" and the row toggles it Off; a manual reader sync that imports reports "BookFusion: synced · highlights: 1"; the Home BOOKFUSION_SYNC that sends a clipping names the highlights. |
 | h12 | Note editor: an imported note shows under its clipping (detail view); clipping menu > Note > keyboard edits it and leaving the book PATCHes it once; a note typed for a clipping waiting to be sent (closeSync=Manual) goes out with its POST from the Home BOOKFUSION_SYNC, whose status names the highlight. |
 
-Security (`sec_scenarios.py`).
+Security (`sec_scenarios.py`). The certificates are made for the run (`bfe2e.ensure_cert`): a test authority that
+exists only in the work folder signs the mock's certificate, and the simulator trusts that authority alone
+(`CROSSINK_SIM_BF_CA_FILE`, simulator builds only; the device trusts only the roots pinned in
+`lib/BookFusionSync/BookFusionTrust.cpp`).
 
 | id  | what is checked |
 |-----|-----------------|
 | x01 | Settings > BookFusion > Sign out > "Sign out": no request; `bookfusion.json` holds no token, account id or user name; `/.crosspoint/bookfusion`, `bookfusion-hl` (maps, unsent changes) and `bookfusion-recovery` (note text) are gone, a folder with a similar name stays; no error status. Screen: the confirmation, which says that positions and notes not sent yet are removed. |
 | x02 | Recovery file cap: with `removed-clippings.jsonl` just under 256 KiB and an older generation present, a replaced device note (the h04 flow) starts a new file holding only that line; the previous file is kept whole as `removed-clippings.1.jsonl`, the generation before it is gone, both files are within the limit, the rotation is logged without text. |
+| x03 | Certificate check. The mock presents a certificate for `www.bookfusion.com` signed by another authority: no request reaches it (open pull, highlight search, exit delivery), the log names the refusal, `sync.log` records failed connections to retry, the page read stays pending and the sign-in is kept; the same card against the trusted certificate then delivers that position with one POST. A certificate from the trusted authority for another host name is refused the same way. Sign-in against the untrusted server sends no device-code request and stores nothing (screen: "Connection Failed"). |
+| x04 | Clock not set (`CROSSINK_SIM_BF_CLOCK_EPOCH=0`): one 8 s wait for the network time, then every BookFusion request is refused before a connection is tried, with the reason in the log; reading goes on and the page read stays pending. With the clock set the same card delivers it. |
 
 Highlight requests (`/api/user/highlights*`) are answered by the mock's built-in highlight store (empty unless a
 scenario seeds `"highlights"` in its routes; see `mock_bookfusion.py` for faults and the store dump). The stage-1
@@ -119,15 +124,17 @@ Each run gets a fresh folder, `$BF_E2E_WORK/<scenario>/`, containing:
 - `shots/*.png` (and `.bmp`): screenshots.
 
 The fixture EPUB (`fixture.epub`, built by `make_fixture_epub.py`, deterministic) and the
-self-signed certificate (`cert/`) are cached in the work folder.
+test certificates (`cert-v2/`: the test authority in `ca/`, the mock's certificate in `good/`, and the two
+certificates that must be refused in `wrong-ca/` and `wrong-host/`) are cached in the work folder.
 
 To run one simulator session by hand against a routes file (examples in `routes/`), use:
 
     unshare -rmn python3 test/bookfusion_e2e/netns_run.py --routes test/bookfusion_e2e/routes/jump-and-push.json \
-        --log /tmp/req.jsonl --certdir ~/sim-e2e/cert -- .pio/build/x4-pro-simulator/program
+        --log /tmp/req.jsonl --certdir ~/sim-e2e/cert-v2/good -- .pio/build/x4-pro-simulator/program
 
 Set `CROSSPOINT_SIM_SD`, `CROSSPOINT_SIM_INPUT_SCRIPT` and the other variables from the simulator
-README first. `SDL_VIDEODRIVER=offscreen` gives a headless run.
+README first, and `CROSSINK_SIM_BF_CA_FILE=~/sim-e2e/cert-v2/ca/ca.pem` so the simulator accepts the mock's
+certificate (the folder exists after one `run.sh` run). `SDL_VIDEODRIVER=offscreen` gives a headless run.
 
 ## How it works around the simulator
 
@@ -135,8 +142,9 @@ The pinned simulator (`.pio/libdeps/x4-pro-simulator/simulator`) has no screen-t
 `SHOT` input action and no routes-file HTTP mock. So:
 
 - HTTP goes through the simulator's real socket and OpenSSL client
-  (the `-DCROSSPOINT_SIM_USE_SDK_HTTP=1` build flag of `env:x4-pro-simulator`). `pluginhttp` does not check certificates, so the
-  mock's self-signed certificate is accepted. Name resolution goes through `/etc/hosts` in the
+  (the `-DCROSSPOINT_SIM_USE_SDK_HTTP=1` build flag of `env:x4-pro-simulator`). BookFusion connections check the
+  certificate (authority, host name, dates), so the mock's certificate is signed by the run's test authority,
+  which the simulator trusts through `CROSSINK_SIM_BF_CA_FILE`. Name resolution goes through `/etc/hosts` in the
   namespace.
 - Screens are captured with `CROSSPOINT_SIM_SCREENSHOTS` (`ms:path.bmp`). Text on screen is not
   machine-checked (no OCR). The QR is the exception, since it is checked module by module.

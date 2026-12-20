@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "bookfusion/BookFusionTls.h"
 #include "network/ProtectedPaths.h"
 #include "network/WifiPowerSaveGuard.h"
 #include "util/TaskWatchdog.h"
@@ -27,11 +28,29 @@ freeink::SecureHttpClient* openClient(freeink::SecureHttpClient* session, freein
   freeink::SecureHttpClient& http = session ? *session : tmp;
   if (!pluginhttp::validHeaders(headers)) return nullptr;
   http.setUserAgent("CrossInk");
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: a BookFusion request carries the sign-in token (and note text), so that server must
+  // prove who it is: pinned authorities, host name and dates, with the clock set first. Fails closed.
+  const bookfusion::tls::Setup bookFusionTrust = bookfusion::tls::prepare(url, shouldAbort);
+  if (bookFusionTrust == bookfusion::tls::Setup::ClockNotSet || bookFusionTrust == bookfusion::tls::Setup::Aborted)
+    return nullptr;
+#endif
   // Same trust posture as every other SecureNet consumer: no CA bundle ships
   // with the transport, so verification is skipped; traffic stays encrypted.
   http.setInsecure();
+#if CROSSINK_BOOKFUSION
+  if (bookFusionTrust == bookfusion::tls::Setup::Pinned) bookfusion::tls::pin(http);  // verification back on
+#endif
   http.setTimeout(timeoutMs);
   if (!http.begin(url) || !http.connect(shouldAbort)) {
+#if CROSSINK_BOOKFUSION
+    if (bookFusionTrust == bookfusion::tls::Setup::Pinned) {
+      LOG_ERR("PHTP",
+              "BookFusion connection failed: no network path, or the server certificate was refused (it must "
+              "come from a pinned authority, name the host and be in date)");
+      return nullptr;
+    }
+#endif
     LOG_ERR("PHTP", "Plugin connection failed");
     return nullptr;
   }
