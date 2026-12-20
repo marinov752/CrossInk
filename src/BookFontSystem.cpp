@@ -6,8 +6,52 @@
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <ZipFile.h>
 
 BookFontSystem bookFontSystem;
+
+namespace {
+// Takes bytes and keeps only their CRC-32 and count.
+class Crc32Sink final : public Print {
+ public:
+  size_t write(const uint8_t value) override { return write(&value, 1); }
+  size_t write(const uint8_t* data, const size_t length) override {
+    crc = ZipFile::crc32Update(crc, data, length);
+    bytes += length;
+    return length;
+  }
+  uint32_t crc = 0;
+  size_t bytes = 0;
+};
+
+// An extracted publisher font from an earlier session is reused (not truncated and written
+// again) when it has the expected size and the CRC-32 of the font bytes: the zip entry's CRC
+// for a plain font, else the CRC of the bytes readFontContentsToStream produces (an Adobe-
+// obfuscated font differs from its zip entry). Checked once per session, as loadFace runs once
+// per face. One transient 1 KB buffer.
+bool cachedFontMatches(const Epub& book, const std::string& href, const std::string& path, const size_t size) {
+  HalFile file;
+  if (!Storage.openFileForRead("BKF", path, file)) return false;
+  if (file.size() != size) {
+    file.close();
+    return false;
+  }
+  constexpr size_t bufferSize = 1024;
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(bufferSize);
+  uint32_t fileCrc = 0;
+  size_t fileBytes = 0;
+  const bool read = buffer && ZipFile::crc32OfOpenFile(file, buffer.get(), bufferSize, &fileCrc, &fileBytes);
+  file.close();
+  buffer.reset();
+  if (!read || fileBytes != size) return false;
+  uint32_t entryCrc = 0;
+  size_t entrySize = 0;
+  if (book.getItemZipEntryInfo(href, &entryCrc, &entrySize) && entrySize == size && entryCrc == fileCrc) return true;
+  Crc32Sink expected;
+  return book.readFontContentsToStream(href, expected, bufferSize) && expected.bytes == size &&
+         expected.crc == fileCrc;
+}
+}  // namespace
 
 int BookFontSystem::fontId(const uint32_t family, const uint8_t points) {
   // A stable ID is useful for the renderer; page caches retain the CSS family instead.
@@ -91,10 +135,13 @@ void BookFontSystem::loadFace(const size_t index) {
     return;
   }
   const auto path = book_->getCachePath() + "/publisher-font-" + std::to_string(index);
-  HalFile file;
-  if (!Storage.openFileForWrite("BKF", path, file)) return;
-  const bool extracted = book_->readFontContentsToStream(face.href, file, 1024) && file.size() == size;
-  file.close();
+  bool extracted = Storage.exists(path.c_str()) && cachedFontMatches(*book_, face.href, path, size);
+  if (!extracted) {
+    HalFile file;
+    if (!Storage.openFileForWrite("BKF", path, file)) return;
+    extracted = book_->readFontContentsToStream(face.href, file, 1024) && file.size() == size;
+    if (!file.close()) extracted = false;
+  }
   // The HAL owns the bytes; allocate one face once per session, never a duplicate extraction buffer.
   auto font = makeUniqueNoThrow<HalScalableFont>();
   if (!extracted || !font || !font->openFile(path.c_str(), size)) {
