@@ -739,6 +739,9 @@ void Reconciler::adopt(TextSource& texts) {
   // has it, it is claimed (never imported back) and deleted by the next push. S2: "it" is our own POST
   // only: same anchors, the added_at it sent (BookFusion keeps it to the second) and the note it sent,
   // unedited. A highlight made elsewhere on the same passage stays (it is imported like any other).
+  // Only a deletion record (or the mark an earlier record left) makes it a deletion: a clipping that is
+  // just missing (the book file moved, the record not written) is paired as it is, and decide() restores
+  // it like any pair whose clipping vanished.
   if (options_.haveList) {
     const size_t entryCount = map.entries.size();
     for (size_t i = 0; i < entryCount; ++i) {
@@ -757,15 +760,17 @@ void Reconciler::adopt(TextSource& texts) {
             remote.noteHash != sentNote) {
           continue;
         }
+        const bool deleted = m.has(kFlagLocalDeleted) || evidenceFor(m.localFp);
         m.state = PairState::Paired;
         m.remoteId = remote.id;
         m.baseNote = remote.noteHash;
         m.baseColour = remote.colour;
-        m.set(kFlagLocalDeleted, true);
+        m.set(kFlagLocalDeleted, deleted);
         m.set(kFlagAttempted, false);
         m.set(kFlagSending, false);
+        m.set(kFlagQuoteUnique, false);
         map.dropPayload(m);
-        remoteDone_[r] = 1;
+        if (deleted) remoteDone_[r] = 1;  // else the remote stays open for the restore
         remoteEntry_[r] = static_cast<int>(i);
         ++stats.adopted;
         break;
@@ -1100,11 +1105,13 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
       }
       case PairState::Creating:
         if (l < 0) {
-          if (e.maybeSent()) {
-            e.set(kFlagLocalDeleted, true);  // M2: the POST may have landed: adopt it, then DELETE it
-          } else {
+          if (!e.maybeSent()) {
             map.kill(i);
+          } else if (evidence) {
+            e.set(kFlagLocalDeleted, true);  // M2: the POST may have landed: adopt it, then DELETE it
           }
+          // No deletion record: the entry waits as it is. The push adopts the POST if it landed (or sends
+          // it), and the next list restores the clipping; nothing is deleted on a guess.
         }
         break;
       case PairState::LocalOnly:

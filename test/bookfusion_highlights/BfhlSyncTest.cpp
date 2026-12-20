@@ -1476,3 +1476,81 @@ TEST(BfhlSync, ANoteLongerThanTheEditorShowsIsReadOnly) {
   EXPECT_FALSE(noteAccess(w.map, w.entry(w.localIndexOf("jumps")), 280).editable);
   EXPECT_FALSE(noteAccess(w.map, w.entry(w.localIndexOf("lazy dog")), 280).deviceOnly);
 }
+
+// ---- Notes and highlights are never lost (review 2026-12-20, task 3) ---------------------------------------
+
+// B-C4: a create that landed (reply lost) whose clipping then went missing WITHOUT a deletion record (the
+// book file was moved, the record was not written): nothing proves the user deleted it, so BookFusion keeps
+// the highlight and the clipping comes back.
+TEST(BfhlSync, ALandedCreateIsNotDeletedWithoutADeletionRecordOnExit) {
+  World w;
+  w.addLocal("lazy dog", 0, 35, 43);
+  w.reconcile();
+  w.push(/*loseReplies=*/true);  // the POST landed, the reply did not
+  ASSERT_EQ(w.server.size(), 1u);
+  w.removeLocal(0, /*withEvidence=*/false);
+  w.reconcile(false);  // the exit refresh: no list
+  const BookPush p = w.push();
+  for (const Op& op : p.ops) {
+    EXPECT_NE(op.kind, OpKind::AdoptDelete);
+    EXPECT_NE(op.kind, OpKind::Delete);
+  }
+  ASSERT_EQ(w.server.size(), 1u);
+  EXPECT_EQ(p.sent, 0u);  // adopted from the list: no second POST either
+  w.reconcile();          // the next open restores the clipping ("no record means restore")
+  EXPECT_EQ(w.last.restored, 1u);
+  EXPECT_EQ(w.local.size(), 1u);
+  EXPECT_EQ(w.push().ops.size(), 0u);
+  EXPECT_EQ(w.server.size(), 1u);
+}
+
+TEST(BfhlSync, ALandedCreateIsNotDeletedWithoutADeletionRecordOnOpen) {
+  World w;
+  w.addLocal("lazy dog", 0, 35, 43);
+  w.reconcile();
+  w.push(/*loseReplies=*/true);
+  ASSERT_EQ(w.server.size(), 1u);
+  w.removeLocal(0, /*withEvidence=*/false);
+  w.reconcile();  // with a list
+  EXPECT_EQ(w.last.restored, 1u);
+  ASSERT_EQ(w.local.size(), 1u);
+  EXPECT_EQ(w.local[0].text, "lazy dog");
+  EXPECT_EQ(w.push().ops.size(), 0u);
+  ASSERT_EQ(w.server.size(), 1u);
+  w.reconcile();  // stable afterwards
+  EXPECT_EQ(w.last.imported + w.last.restored + w.last.removed, 0u);
+  EXPECT_EQ(w.local.size(), 1u);
+  EXPECT_EQ(w.server.size(), 1u);
+}
+
+// ... and its note typed on the device survives the restore.
+TEST(BfhlSync, ALandedCreateRestoredWithoutARecordKeepsItsNote) {
+  World w;
+  w.addLocal("lazy dog", 0, 35, 43);
+  w.reconcile();
+  w.setLocalNote(0, "typed on the device");
+  w.push(/*loseReplies=*/true);
+  w.removeLocal(0, /*withEvidence=*/false);
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 1u);
+  EXPECT_EQ(w.map.noteOf(w.entry(0)), "typed on the device");
+  w.push();
+  ASSERT_EQ(w.server.size(), 1u);
+  EXPECT_EQ(w.server[0].note, "typed on the device");
+}
+
+// The deletion record is consumed by the exit refresh; the mark it left still deletes at the next open.
+TEST(BfhlSync, ALandedCreateWithADeletionRecordIsStillDeletedAfterTheRecordWasConsumed) {
+  World w;
+  w.addLocal("lazy dog", 0, 35, 43);
+  w.reconcile();
+  w.push(/*loseReplies=*/true);
+  w.removeLocal(0, /*withEvidence=*/true);
+  w.reconcile(false);  // consumes the record
+  ASSERT_TRUE(w.evidence.empty());
+  w.reconcile();  // adopts it as "deleted here"
+  EXPECT_EQ(w.last.restored + w.last.imported, 0u);
+  w.push();
+  EXPECT_TRUE(w.server.empty());
+  EXPECT_TRUE(w.local.empty());
+}
