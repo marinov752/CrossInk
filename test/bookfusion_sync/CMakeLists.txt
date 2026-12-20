@@ -46,6 +46,7 @@ add_executable(BookFusionSyncTest
   BookFusionBookStateTest.cpp
   BookFusionSidecarTest.cpp
   BookFusionPageSearchTest.cpp
+  BookFusionHousekeepingTest.cpp
   ${BF_LIB}/BookFusionApi.cpp
   ${BF_LIB}/BookFusionBookState.cpp
   ${BF_LIB}/BookFusionJson.cpp

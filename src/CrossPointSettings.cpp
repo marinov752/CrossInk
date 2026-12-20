@@ -28,6 +28,9 @@
 #include "util/PluginLocations.h"
 #include "util/ReaderStatusBarJson.h"
 #include "util/TwoFingerSwipe.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionShortcutIds.h"
+#endif
 
 bool CrossPointSettings::fadingFixSupported() {
   const auto board = BoardConfig::ACTIVE.board;
@@ -477,6 +480,11 @@ uint16_t CrossPointSettings::getReadingIdleTimeThresholdSeconds() const {
 
 void CrossPointSettings::toJson(JsonDocument& doc) const {
   std::lock_guard<std::mutex> lock(_mutex);
+#if CROSSINK_BOOKFUSION
+  // Marks the shortcut values below as the moved ones (240/241), so a later
+  // load does not take an upstream action 41/42 for a BookFusion one.
+  doc[bookfusion::shortcutids::kSchemaKey] = bookfusion::shortcutids::kSchema;
+#endif
   forEachBaseSetting([&](const SettingInfo& info) {
     if (!info.key || (!info.valuePtr && !info.value16Ptr && !info.stringOffset)) return;
     if (info.stringOffset) {
@@ -570,6 +578,10 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
       ((doc["tiltPageTurnDirectionSchema"] | static_cast<uint8_t>(1)) < TILT_DIRECTION_SCHEMA_CURRENT);
   if (doc["statusBarChapterPageCount"].isNull()) applyLegacyStatusBarSettings(*this);
   screenInverted = clamp(doc["screenInverted"] | screenInverted, 2, screenInverted);
+#if CROSSINK_BOOKFUSION
+  const uint8_t bookFusionShortcutSchema =
+      doc[bookfusion::shortcutids::kSchemaKey] | bookfusion::shortcutids::kLegacySchema;
+#endif
 
   forEachBaseSetting([&](const SettingInfo& info) {
     if (!info.key || (!info.valuePtr && !info.value16Ptr && !info.stringOffset)) return;
@@ -638,6 +650,17 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
                                       ? static_cast<uint8_t>(TiltSensitivity::NORMAL)
                                       : fieldDefault;
     uint8_t value = doc[info.key] | importDefault;
+#if CROSSINK_BOOKFUSION
+    // Settings saved before the BookFusion shortcut values moved hold 41/42.
+    // Only the shortcut settings that offer the BookFusion actions are touched.
+    if (info.type == SettingType::ENUM && isEnumRawValueAllowed(info, BOOKFUSION_SYNC)) {
+      const uint8_t moved = bookfusion::shortcutids::migrate(value, bookFusionShortcutSchema);
+      if (moved != value) {
+        value = moved;
+        needsResave = true;
+      }
+    }
+#endif
     // CrossPoint stores normal spacing as 100%; CrossInk stores it as level 0.
     // Keep native CrossInk levels intact, including files at the legacy path.
     if (importingCrossPoint && info.valuePtr == &CrossPointSettings::wordSpacing && value == 100) {

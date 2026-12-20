@@ -165,3 +165,6 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   be confused with a cache written by upstream CrossInk after the next CrossInk merge. The layout cache is rebuilt
   once after this update (each chapter shows "Indexing" once); reading positions, clippings and highlights are not
   affected.
+- The "BookFusion: sync now" and "BookFusion: sync & sleep" shortcuts keep working after the next CrossInk merge.
+  They were saved in the settings as the numbers CrossInk gives its own next two shortcut actions; they now use
+  reserved numbers. Shortcuts you already set are moved over once when the settings are loaded.

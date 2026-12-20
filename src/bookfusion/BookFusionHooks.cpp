@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "BookFusionNet.h"
+#include "BookFusionShortcutIds.h"
 #include "BookFusionSyncService.h"
 #include "GlobalActions.h"
 #include "activities/Activity.h"
@@ -20,6 +21,10 @@ extern GfxRenderer renderer;
 
 namespace bookfusion {
 namespace {
+
+// The persisted shortcut values and the ones the settings migration moves to are the same numbers.
+static_assert(CrossPointSettings::BOOKFUSION_SYNC == shortcutids::kSync);
+static_assert(CrossPointSettings::BOOKFUSION_SYNC_SLEEP == shortcutids::kSyncSleep);
 
 // Upstream screens that drive the radio themselves without going through
 // WifiSelectionActivity or silentRestartToNetwork() (which cancel BookFusion
