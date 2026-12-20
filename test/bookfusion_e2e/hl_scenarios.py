@@ -1197,7 +1197,7 @@ def h17_server_busy(ctx):
     Result, common = ctx["Result"], ctx["common_checks"]
     res = Result("h17", "BookFusion answers 429 with Retry-After to a create: the delivery stops at once (one "
                         "request, not one per highlight), the next automatic sync inside the wait sends nothing, "
-                        "a manual sync goes out and creates both")
+                        "a manual sync goes out and creates all, and its answer ends the wait")
     ch = bfhl.chapter_texts(b.fixture_epub())
     clipsin = []
     for n, (marker, chap) in enumerate((("Para 4.8: ", 4), ("Para 3.16: ", 3), ("Para 2.20: ", 2))):
@@ -1254,6 +1254,23 @@ def h17_server_busy(ctx):
            "C: BookFusion holds three highlights, nothing is queued",
            "%d remote, pending %s" % (len(bfhl.remote_items(base_c)), bfhl.read_pending(base_c)))
     no_text_leak(res, base_c, log, [c["text"] for c in clipsin])
+    # BookFusion answered that manual sync: the wait is over, although its 600 s are not.
+    res.ok(not os.path.exists(os.path.join(base_c, "sd", ".crosspoint", "bookfusion-hl", "busy.bin")),
+           "C: the answered manual sync ends the wait (busy.bin is gone)")
+    res.ok(any("hl:server_busy_over" in l for l in hl_lines(base_c)), "C: sync.log has hl:server_busy_over",
+           "; ".join(hl_lines(base_c)[-3:]))
+
+    # D: the next automatic open syncs again.
+    base_d = b.clone_sd(base_c, "h17d-automatic-again", open_book=True)
+    b.wait_pull_rate_limit(base_d)
+    before = synclog(base_d).count("skip:server_busy")
+    items, next_id = carried(base_c)
+    code, log, reqs, _ = b.run_sim(base_d, routes(position, items, next_id=next_id), ["6000:BACK", "14000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_d, "D")
+    res.ok(bool(reqs) and synclog(base_d).count("skip:server_busy") == before,
+           "D: the automatic open goes out again (requests sent, no new skip:server_busy)",
+           "%d requests" % len(reqs))
     return res
 
 

@@ -115,7 +115,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   and deletions not sent yet, exist only in that file. What happens now:
   - A damaged file is kept on the SD card as `b<book id>.map.bad` (then `.bad1` to `.bad3`) and sync goes on with
     a new file; highlights and notes on BookFusion are paired again at the next sync. `sync.log` shows
-    `hl:map_set_aside`.
+    `hl:map_set_aside`. When all four names are in use and the file is damaged again, nothing is moved: the
+    highlights and notes of that book stop syncing and its notes are not shown, with no message on screen
+    (`hl:map_set_aside_failed` in `sync.log`), until the `.bad` files of that book are deleted or moved off the
+    card.
   - A file that could not be read just now (not enough memory, a read error) is left alone and tried again at the
     next sync. Nothing is sent or changed for that book meanwhile (`hl:skip:map_unreadable` in `sync.log`). This
     now also holds when the SD card fails while the file is opened or checked: a file counts as damaged only
@@ -140,7 +143,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - A highlight is no longer deleted from BookFusion without a record that you deleted it on the device. A new
   highlight whose reply from BookFusion was lost, and whose clipping then went missing on the device without such
   a record (the book file was moved, or the record could not be written), was deleted on BookFusion at the next
-  sync. It now stays on BookFusion and the clipping comes back at the next sync.
+  sync. It now stays on BookFusion and the clipping comes back at the next sync. If the highlight had not reached
+  BookFusion yet, it is sent first. So a clipping you deleted yourself, whose deletion record could not be written
+  (an SD write error, or more than 1024 deletions of one book waiting), comes back on the device and on
+  BookFusion; delete it again.
 - A reply from BookFusion without its highlight count is no longer taken for the whole list. The device decides
   that a highlight was deleted on BookFusion, and sends new highlights and deletions, only from a complete list.
   A list counted as complete when the `total-count` header was missing, was not a number, or was smaller than the
@@ -176,7 +182,9 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   many requests) or 503 (unavailable), the sync stops at that answer instead of sending up to 32 more requests,
   and what was not sent stays queued. Automatic syncs then wait for the time BookFusion asked for in
   `Retry-After` (5 minutes if it gave none, never less than 30 seconds or more than 30 minutes); `sync.log` shows
-  `hl:server_busy wait=<seconds>s` and then `skip:server_busy`. "BookFusion: sync now" does not wait.
+  `hl:server_busy wait=<seconds>s` and then `skip:server_busy`. "BookFusion: sync now" does not wait. The wait
+  holds back every automatic sync, the reading position included, and shows no message. It ends early when
+  BookFusion answers a "BookFusion: sync now" of highlights normally (`hl:server_busy_over` in `sync.log`).
 - Highlights and notes waiting to be sent are no longer forgotten. The device keeps a list of books with highlight
   work (`/.crosspoint/bookfusion-hl/pending.bin`). That list dropped the oldest book once 64 were waiting, and a
   list that could not be read counted as "nothing to send", so those books' changes waited until the book was

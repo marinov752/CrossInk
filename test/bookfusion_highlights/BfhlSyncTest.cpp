@@ -1678,6 +1678,18 @@ TEST(BfhlSync, TheNotBeforeTimeHoldsOnlyUntilItPassesAndNeverPastTheCap) {
   EXPECT_FALSE(serverBusyAt(0, now + 120));  // no clock
 }
 
+// Review finding (2026-12-20, second pass): the wait is not kept once BookFusion answers a later (manual) sync.
+TEST(BfhlSync, AnAnsweredSyncEndsTheWait) {
+  EXPECT_TRUE(serverBusyOver(0, 200));
+  EXPECT_TRUE(serverBusyOver(0, 299));
+  // Another 429 / 503 in the same job: the wait it stored stands, whatever else was answered.
+  EXPECT_FALSE(serverBusyOver(300, 200));
+  // Nothing was answered: not sent, a lost connection, low memory, a revoked token, an error.
+  for (const int status : {0, -1, -2, -3, 199, 300, 401, 404, 429, 500, 503}) {
+    EXPECT_FALSE(serverBusyOver(0, status)) << status;
+  }
+}
+
 // A-H1: a reconcile step starts only in a pause: nothing waiting to be handled, and the page up for a while.
 TEST(BfhlSync, AReconcileStepWaitsForAPauseInReading) {
   const uint32_t shown = 100000;

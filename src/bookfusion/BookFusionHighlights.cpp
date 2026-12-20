@@ -352,6 +352,17 @@ void setServerBusy(const uint32_t seconds) {
   if (!writer.open() || !writer.pod(state.notBefore) || !writer.commit()) LOG_ERR(TAG, "busy.bin not saved");
 }
 
+// BookFusion answered a later sync (hl::serverBusyOver): the wait is forgotten, with its file.
+void clearServerBusy() {
+  BusyState& state = busyState();
+  loadBusy(state);
+  if (!state.ramSet && state.notBefore == 0) return;
+  state.ramSet = false;
+  state.notBefore = 0;
+  SyncFiles::removeAll(io::busyPath().c_str());
+  logLine(0, 0, "hl:server_busy_over");
+}
+
 // Deletion evidence: 16-byte records appended by the ClippingStore hooks (zeroed records are consumed
 // ones). Returns the bytes read so a commit consumes only those (a deletion made during a sliced reconcile
 // is kept).
@@ -957,6 +968,14 @@ void applyNet(NetJob& job) {
     char decision[40];
     snprintf(decision, sizeof(decision), "hl:server_busy wait=%us", static_cast<unsigned>(work.busySeconds));
     logLine(0, 0, decision);
+  } else {
+    // Only a manual sync gets here while automatic ones wait: its answer shows BookFusion is back.
+    for (uint8_t i = 0; i < work.count && i < kMaxNetBooks; ++i) {
+      if (hl::serverBusyOver(work.busySeconds, work.books[i].searchStatus)) {
+        clearServerBusy();
+        break;
+      }
+    }
   }
 }
 

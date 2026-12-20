@@ -148,5 +148,12 @@ inline bool serverBusyAt(const uint32_t now, const uint32_t notBefore) {
   return now != 0 && notBefore > now && notBefore - now <= kBusyMaxSeconds;
 }
 
+// The wait ends early when a later job got an ordinary answer to a highlight search (a manual sync: automatic
+// ones wait) and no 429 / 503 with it: BookFusion is answering again. `busySeconds`: what that job stored (0:
+// no such answer); `searchStatus`: the last search of one of its books.
+inline bool serverBusyOver(const uint32_t busySeconds, const int searchStatus) {
+  return busySeconds == 0 && searchStatus >= 200 && searchStatus < 300;
+}
+
 }  // namespace hl
 }  // namespace bookfusion
