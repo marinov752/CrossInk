@@ -10,16 +10,38 @@ namespace bookfusion {
 namespace hl {
 namespace {
 
-bool appendBody(JsonDocument& doc, BookPush& out, Op& op) {
+// Tests only (setPushJsonAllocatorForTest()): the allocator of the request bodies.
+ArduinoJson::Allocator* bodyAllocator = nullptr;
+
+ArduinoJson::Allocator* jsonAllocator() {
+  return bodyAllocator ? bodyAllocator : ArduinoJson::detail::DefaultAllocator::instance();
+}
+
+enum class Body : uint8_t {
+  Ok,
+  TooLarge,  // over kMaxBodyBytes: this text never fits
+  NoMemory,  // the document or the buffer could not be allocated: nothing wrong with the text, tried again later
+};
+
+// Serializes `doc` as the body of `op`. B-L8: a document that ran out of memory holds only part of its fields
+// and still serializes as valid JSON (a create without its quote, a PATCH without its note), so it is checked
+// first, and the bytes written must be the bytes measured.
+Body appendBody(JsonDocument& doc, BookPush& out, Op& op) {
+  if (doc.overflowed()) return Body::NoMemory;
   const size_t before = out.bodies.size();
   const size_t length = measureJson(doc);
-  if (length == 0 || length > kMaxBodyBytes) return false;
+  if (length == 0) return Body::NoMemory;
+  if (length > kMaxBodyBytes) return Body::TooLarge;
   out.bodies.resize(before + length + 1);
-  serializeJson(doc, &out.bodies[before], length + 1);
+  const size_t written = serializeJson(doc, &out.bodies[before], length + 1);
   out.bodies.resize(before + length);
+  if (written != length) {
+    out.bodies.resize(before);
+    return Body::NoMemory;
+  }
   op.bodyOffset = static_cast<uint32_t>(before);
   op.bodyLength = static_cast<uint32_t>(length);
-  return true;
+  return Body::Ok;
 }
 
 void setColour(JsonDocument& doc, const uint32_t colour) {
@@ -170,7 +192,7 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
       op.quoteHash = d.hash;
       op.quoteCps = d.cps16();
       op.quoteUnique = e.has(kFlagQuoteUnique);
-      JsonDocument doc;
+      JsonDocument doc(jsonAllocator());
       doc["book_id"] = bookId;
       doc["quote_text"] = t->quote;
       doc["chapter_index"] = e.chapter;
@@ -191,11 +213,13 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
         setColour(doc, e.localColour);
         op.sentColour = e.localColour;
       }
-      if (!appendBody(doc, out, op)) {
+      const Body body = appendBody(doc, out, op);
+      if (body == Body::TooLarge) {
         e.state = PairState::LocalOnly;
         e.reason = Reason::Oversize;
         continue;
       }
+      if (body != Body::Ok) continue;  // no memory now: the create stays as it is for the next delivery
       // R4: the note of the first POST that may land (a later one replaces it in applyPush once it went out).
       if (!e.maybeSent()) e.baseNote = op.sentNote;
       e.set(kFlagSending, true);
@@ -219,7 +243,7 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
     // R2: BookFusion side-stepped this PATCH; the reconcile of the next list decides (merge or pull).
     if (e.has(kFlagAwaitList)) continue;
     op.kind = OpKind::Patch;
-    JsonDocument doc;
+    JsonDocument doc(jsonAllocator());
     if (noteDirty) {
       doc["note"] = map.noteOf(e);
       op.sentNote = map.localNoteHash(e);
@@ -228,11 +252,13 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
       setColour(doc, e.localColour);
       op.sentColour = e.localColour;
     }
-    if (!appendBody(doc, out, op)) continue;
+    if (appendBody(doc, out, op) != Body::Ok) continue;
     out.ops.push_back(op);
   }
   return out.ops.size();
 }
+
+void setPushJsonAllocatorForTest(void* allocator) { bodyAllocator = static_cast<ArduinoJson::Allocator*>(allocator); }
 
 void scanList(ListParser& parser, ByteSource& source, BookPush& push, const bool httpOk, const long totalCount,
               const ListParser::StopFn stop, void* stopContext) {

@@ -611,7 +611,9 @@ bool commit(Session& s, const Epub& epub, ClippingStore& store, bool& storeChang
   }
   s.map.compact();
   if (!saveMap(s.bookId, s.map)) return false;
-  if (s.evidenceBytes) consumeEvidence(s.bookId, s.evidenceBytes);
+  // B-L8: only records a decision used. A reconcile that stopped at "another copy of the book" did not look
+  // at them, and consuming them would turn the deletions into restores once the right copy is back.
+  if (s.evidenceBytes && s.rec.evidenceApplied()) consumeEvidence(s.bookId, s.evidenceBytes);
   setPending(s.bookId, s.map.hasPushWork());
   return true;
 }

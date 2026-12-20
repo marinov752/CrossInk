@@ -86,6 +86,9 @@ struct BookPush {
 // wait until a reconcile with a list checked the edition (kMapFlagEditionChecked, R6). Returns the number
 // of operations.
 size_t buildPush(Map& map, uint64_t bookId, BookPush& out, size_t maxOps = kMaxOpsPerBook);
+// Tests only: the ArduinoJson::Allocator* the request bodies are built with (nullptr: the default one), to
+// show that a body that could not be built whole is never sent.
+void setPushJsonAllocatorForTest(void* allocator);
 
 // Scans a search list: presence of claimed ids, remote note/colour of patch/delete targets, and adoption
 // candidates for creates (strong: same chapter and offsets; weak: same chapter and quote, only when the

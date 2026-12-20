@@ -125,6 +125,10 @@ class Reconciler {
   // remain. At most kMaxPassesPerReconcile passes run; the rest waits for the next sync.
   bool step(ChapterSource& source, const ChapterMap& chapters, TextSource& texts);
   bool done() const { return phase_ == Phase::Done; }
+  // The deletion records given to begin() were turned into marks in the map (kFlagLocalDeleted), so the caller
+  // may consume them. False when the reconcile ended before its decisions (the list showed another copy of
+  // the book, B-L8): the records must stay for the reconcile that does decide.
+  bool evidenceApplied() const { return evidenceApplied_; }
   size_t passesLeft() const;
   // Skips the passes not run yet (their records wait for the next sync); the next step() decides.
   void deferRest();
@@ -173,6 +177,7 @@ class Reconciler {
   void match();
   void buildWork(const ChapterMap& chapters);
   bool repoint(size_t entryIndex, const LocalRec& local, TextSource& texts);
+  bool orphanPair(size_t pairIndex, int ownIndex) const;
   int aliasCopyOf(size_t pairIndex, const ChapterMap& chapters) const;
   void takeOver(size_t pairIndex, size_t aliasIndex);
   void runPass(ChapterSource& source);
@@ -205,6 +210,7 @@ class Reconciler {
   size_t workPos_ = 0;
   bool workBuilt_ = false;
   bool editionChanged_ = false;  // the file differs from the one of the last verdict: unplaced records retry
+  bool evidenceApplied_ = false;
   std::unique_ptr<Mapper> mapper_;
 };
 

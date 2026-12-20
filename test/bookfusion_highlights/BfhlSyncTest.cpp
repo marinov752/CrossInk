@@ -59,6 +59,7 @@ class World : public TextSource {
     map.header.accountId = 5;
   }
   int deferAfterSteps = -1;  // > 0: Reconciler::deferRest() after that many steps (a spent time budget)
+  uint32_t editionFp = 77;   // fingerprint of the book file (another value: the file was replaced)
   bool rejectPatches = false;  // BookFusion answers every PATCH with a 4xx (nothing changes there)
   // Called after each reconcile step: the user acting in the clipping list while a sliced reconcile runs.
   std::function<void(int step)> midway;
@@ -177,7 +178,7 @@ class World : public TextSource {
     o.manual = manual;
     o.askFirst = askFirst;
     o.now = 1750000000;
-    o.editionFp = 77;
+    o.editionFp = editionFp;
     o.storeCount = local.size();
     o.maxClippings = maxClippings;
     memcpy(o.scope, kScope, 17);
@@ -206,7 +207,8 @@ class World : public TextSource {
                              importKey(kScope, remotes[a.remote].id)});
       EXPECT_EQ(fpOf(local.size() - 1), a.fp);
     }
-    evidence.erase(evidence.begin(), evidence.begin() + static_cast<long>(snapshot.size()));
+    // As the firmware's commit(): only records a decision used are consumed.
+    if (rec->evidenceApplied()) evidence.erase(evidence.begin(), evidence.begin() + static_cast<long>(snapshot.size()));
     map.compact();
   }
 
@@ -1459,6 +1461,183 @@ TEST(BfhlSync, APairedHighlightWhoseNoteGrewOversizeStaysPaired) {
   EXPECT_EQ(w.map.noteOf(e), "short");  // the long note could not be read: the old one stays, nothing is sent
   EXPECT_EQ(w.push().sent, 0u);
   EXPECT_EQ(w.find(1)->note.size(), ListParser::kDefaultElementCap + 100);
+}
+
+// B-L8: a pair's clipping went missing without a deletion record (so it would be restored) and the user
+// highlighted the same passage again. Before: the old highlight came back as a second clipping and the new
+// clipping was created as a second highlight on BookFusion. Now the new clipping takes the pair.
+TEST(BfhlSync, ARehighlightOfAPassageWhoseClippingVanishedTakesThePair) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "its note", "#ffff33"});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 2u);
+  w.removeLocal(w.localIndexOf("quick brown"), /*withEvidence=*/false);
+  w.addLocal("quick brown", 0, 4, 15, 1600000555);
+  w.reconcile();
+  EXPECT_EQ(w.last.restored, 0u);
+  EXPECT_EQ(w.last.imported, 0u);
+  EXPECT_EQ(w.last.queued, 0u);
+  EXPECT_EQ(w.last.takenOver, 1u);
+  ASSERT_EQ(w.local.size(), 2u);
+  const MapEntry& e = w.entry(w.localIndexOf("quick brown"));
+  EXPECT_EQ(e.state, PairState::Paired);
+  EXPECT_EQ(e.remoteId, 1u);
+  EXPECT_EQ(w.map.noteOf(e), "its note");
+  EXPECT_FALSE(e.has(kFlagImported));
+  EXPECT_EQ(w.push().sent, 0u);
+  w.reconcile(false);
+  EXPECT_EQ(w.push().sent, 0u);
+  w.reconcile();
+  EXPECT_EQ(w.server.size(), 2u);
+  EXPECT_EQ(onServer(w, "quick brown"), 1);
+  EXPECT_EQ(w.local.size(), 2u);
+  // Deleting the new clipping deletes the highlight, as for any pair.
+  w.removeLocal(w.localIndexOf("quick brown"), true);
+  w.reconcile(false);
+  w.push();
+  EXPECT_EQ(onServer(w, "quick brown"), 0);
+}
+
+// B-L8: the same when a note was typed on the new clipping before the sync: the note goes to the pair and
+// is sent as an edit; nothing is duplicated, and a note BookFusion holds is merged, not overwritten.
+TEST(BfhlSync, ARehighlightWithANoteTakesThePairAndKeepsBothNotes) {
+  for (const bool remoteHasNote : {false, true}) {
+    World w;
+    w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", remoteHasNote ? "from BookFusion" : "", ""});
+    w.reconcile();
+    w.removeLocal(0, /*withEvidence=*/false);
+    w.addLocal("quick brown", 0, 4, 15, 1600000555);
+    MapEntry typed;  // as saveClippingNote(): a clipping without a pair gets a LocalOnly entry with its note
+    typed.localFp = w.fpOf(0);
+    typed.state = PairState::LocalOnly;
+    w.map.entries.push_back(typed);
+    w.map.setNote(w.map.entries.back(), "typed here");
+    w.reconcile();
+    EXPECT_EQ(w.last.restored, 0u);
+    ASSERT_EQ(w.local.size(), 1u);
+    w.push();
+    w.reconcile();
+    ASSERT_EQ(w.server.size(), 1u) << remoteHasNote;
+    EXPECT_EQ(w.server[0].id, 1u);
+    EXPECT_NE(w.server[0].note.find("typed here"), std::string::npos) << w.server[0].note;
+    EXPECT_NE(w.map.noteOf(w.entry(0)).find("typed here"), std::string::npos);
+    EXPECT_EQ(w.local.size(), 1u);
+  }
+}
+
+// B-L8: with a deletion record it is a deletion followed by a new highlight, as before: the old one is
+// deleted on BookFusion (with its note) and the new clipping is created.
+TEST(BfhlSync, ADeletedThenRehighlightedPassageIsDeletedAndCreated) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "old note", ""});
+  w.reconcile();
+  w.removeLocal(0, /*withEvidence=*/true);
+  w.addLocal("quick brown", 0, 4, 15, 1600000555);
+  w.reconcile();
+  EXPECT_EQ(w.last.takenOver, 0u);
+  w.push();
+  w.reconcile();
+  w.push();
+  ASSERT_EQ(w.server.size(), 1u);
+  EXPECT_NE(w.server[0].id, 1u);
+  EXPECT_EQ(w.server[0].note, "");
+  EXPECT_EQ(w.local.size(), 1u);
+}
+
+// B-L8: a list that shows another copy of the book ends the reconcile before its decisions. The deletion
+// records it was given must not be consumed, or the deletion becomes a restore once the right copy is back.
+TEST(BfhlSync, ARefusedReconcileKeepsTheDeletionRecords) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 2u);
+  w.removeLocal(w.localIndexOf("quick brown"), /*withEvidence=*/true);
+  // Two highlights whose offsets and quotes are not in this file: the list speaks for another copy.
+  w.server.push_back(RemoteH{8, 0, 500, 520, "text of another edition", "", ""});
+  w.server.push_back(RemoteH{9, 1, 600, 630, "more text of another edition", "", ""});
+  w.reconcile();
+  ASSERT_TRUE(w.last.editionRefused);
+  EXPECT_EQ(w.evidence.size(), 1u);  // kept
+  w.push();
+  EXPECT_EQ(onServer(w, "quick brown"), 1);  // nothing is sent for a refused book
+  // The right file is back (another fingerprint) and the list is the book's own again.
+  w.server.pop_back();
+  w.server.pop_back();
+  w.editionFp = 78;
+  w.reconcile();
+  EXPECT_FALSE(w.last.editionRefused);
+  EXPECT_EQ(w.last.restored, 0u);
+  EXPECT_TRUE(w.evidence.empty());  // used now
+  EXPECT_EQ(w.local.size(), 1u);
+  w.push();
+  EXPECT_EQ(onServer(w, "quick brown"), 0);  // the deletion went out
+  EXPECT_EQ(onServer(w, "lazy dog"), 1);
+}
+
+namespace {
+// An ArduinoJson allocator that runs out after `budget` bytes.
+class TightAllocator final : public ArduinoJson::Allocator {
+ public:
+  explicit TightAllocator(size_t budget) : left_(budget) {}
+  void* allocate(size_t size) override {
+    if (size > left_) return nullptr;
+    left_ -= size;
+    return malloc(size);
+  }
+  void deallocate(void* pointer) override { free(pointer); }
+  void* reallocate(void* pointer, size_t size) override {
+    if (size > left_) return nullptr;
+    left_ -= size;
+    return realloc(pointer, size);
+  }
+
+ private:
+  size_t left_;
+};
+}  // namespace
+
+// B-L8: a request body that could not be built whole (no memory for the JSON document) is never sent. Before,
+// the part that fit was serialized as valid JSON: a create without its quote, or a PATCH without its note.
+TEST(BfhlSync, ABodyThatCouldNotBeBuiltWholeIsNotSent) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.reconcile();
+  w.setLocalNote(0, std::string(600, 'n'));  // a PATCH
+  w.addLocal("lazy dog", 0, 35, 43);          // a create
+  w.reconcile(false);
+  for (const size_t budget : {size_t{0}, size_t{64}, size_t{300}, size_t{700}}) {
+    TightAllocator tight(budget);
+    setPushJsonAllocatorForTest(&tight);
+    Map copy = w.map;
+    BookPush p;
+    buildPush(copy, kBook, p);
+    setPushJsonAllocatorForTest(nullptr);
+    for (const Op& op : p.ops) {
+      JsonDocument body;
+      ASSERT_FALSE(deserializeJson(body, p.bodies.data() + op.bodyOffset, op.bodyLength)) << budget;
+      if (op.kind == OpKind::Create) {
+        EXPECT_EQ(body["quote_text"].as<std::string>(), "lazy dog") << budget;
+        EXPECT_TRUE(body["start_offset"].is<uint32_t>() && body["end_offset"].is<uint32_t>()) << budget;
+        EXPECT_TRUE(body["book_id"].is<uint64_t>() && body["added_at"].is<const char*>()) << budget;
+      } else {
+        EXPECT_EQ(body["note"].as<std::string>(), std::string(600, 'n')) << budget;
+      }
+    }
+    // A create that was left out is still a create (not given up as "too large"), and not marked as sent.
+    const int e = copy.findLocal(w.fpOf(w.localIndexOf("lazy dog")));
+    ASSERT_GE(e, 0);
+    EXPECT_EQ(copy.entries[static_cast<size_t>(e)].state, PairState::Creating) << budget;
+    const bool hasCreate =
+        std::any_of(p.ops.begin(), p.ops.end(), [](const Op& op) { return op.kind == OpKind::Create; });
+    EXPECT_EQ(copy.entries[static_cast<size_t>(e)].has(kFlagSending), hasCreate) << budget;
+  }
+  // With memory, both go out whole.
+  const BookPush all = w.push();
+  EXPECT_EQ(all.sent, 2u);
+  EXPECT_EQ(w.find(1)->note, std::string(600, 'n'));
+  EXPECT_EQ(onServer(w, "lazy dog"), 1);
 }
 
 // A-M4: nothing is decided from a highlight being absent unless BookFusion's count header says the list is
