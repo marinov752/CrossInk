@@ -250,6 +250,11 @@ def x04_clock(ctx):
     not_sent = b.grep(log, r"BookFusion request not sent: the clock is not set")
     res.ok(len(waits) == 1, "clock not set: one wait for the network time, not one per request",
            "%d waits" % len(waits))
+    # The page turn at 4 s is laid out first and cuts the check on open off inside that wait ("reading comes
+    # first"): the next request waits for what is left of the 8 s, not for another 8 s.
+    budgets = [int(m) for m in re.findall(r"Clock not set: waiting up to (\d+) ms", log)]
+    res.ok(len(budgets) <= 2 and sum(budgets[1:]) < 8000 and (len(budgets) < 2 or 3000 <= budgets[1] <= 5000),
+           "clock not set: a wait cut off by a page layout goes on with the rest of its 8 s", str(budgets))
     res.ok(len(not_sent) >= 2, "clock not set: every request is refused with the reason in the log",
            "%d log lines" % len(not_sent))
     res.ok(not b.grep(log, REFUSED), "clock not set: no connection was tried")

@@ -98,6 +98,44 @@ TEST(BookFusionTrust, OneWaitForTheClockThenNoneForAWhile) {
 
 // The wait for the clock is part of the request's time limit: when the network time arrives late in the
 // wait, the connection gets only what is left, so a delivery before sleep still ends at its deadline.
+// "Reading comes first" cuts a sync off when a page is laid out. A clock wait cut off that way counts: the
+// next request waits for the rest, and when the parts add up to the one wait, requests fail at once again.
+TEST(BookFusionTrust, AClockWaitThatWasCutOffIsNotStartedAgainInFull) {
+  const uint32_t kLong = 30000;
+  trust::ClockWait wait;
+  wait.noteCutOff(5000, 4000);  // cut off after 4 s of the 8 s
+  EXPECT_EQ(wait.budget(10000, kLong), trust::kClockWaitMs - 4000);
+  EXPECT_EQ(wait.budget(10000, 1500), 1500u);  // still never past the request's own limit
+  wait.noteCutOff(13000, 3000);                // cut off again, 1 s is left
+  EXPECT_EQ(wait.budget(14000, kLong), 1000u);
+  wait.noteCutOff(15000, 1000);  // the parts make the whole wait: it has run out
+  EXPECT_TRUE(wait.timedOut);
+  EXPECT_EQ(wait.budget(15001, kLong), 0u);
+  EXPECT_EQ(wait.budget(15000 + trust::kClockRetryMs, kLong), trust::kClockWaitMs);  // a new full wait later
+
+  // A wait that runs to its end after a cut-off one: the next wait, a minute later, is a full one.
+  trust::ClockWait second;
+  second.noteCutOff(1000, 2500);
+  second.noteTimeout(8000);
+  EXPECT_EQ(second.budget(8001, kLong), 0u);
+  EXPECT_EQ(second.budget(8000 + trust::kClockRetryMs, kLong), trust::kClockWaitMs);
+
+  // The clock arrived: nothing is carried over.
+  trust::ClockWait ready;
+  ready.noteCutOff(1000, 6000);
+  ready.noteReady();
+  EXPECT_EQ(ready.budget(2000, kLong), trust::kClockWaitMs);
+
+  // An old cut-off wait no longer counts, also across the millis() wrap; a longer one than the wait is the whole.
+  trust::ClockWait old;
+  old.noteCutOff(0xFFFFF000u, 6000);
+  EXPECT_EQ(old.budget(0xFFFFF000u + 1000, kLong), 2000u);
+  EXPECT_EQ(old.budget(0xFFFFF000u + trust::kClockRetryMs, kLong), trust::kClockWaitMs);
+  trust::ClockWait whole;
+  whole.noteCutOff(100, trust::kClockWaitMs + 50);
+  EXPECT_EQ(whole.budget(101, kLong), 0u);
+}
+
 TEST(BookFusionTrust, TheClockWaitComesOffTheRequestsTimeLimit) {
   EXPECT_EQ(trust::timeLeftAfterClockWait(8000, 0), 8000u);
   EXPECT_EQ(trust::timeLeftAfterClockWait(3000, 2900), 100u);  // wait 2.9 s + request 0.1 s = the 3 s limit

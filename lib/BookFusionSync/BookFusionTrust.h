@@ -107,19 +107,46 @@ constexpr uint32_t timeLeftAfterClockWait(const uint32_t requestTimeoutMs, const
 struct ClockWait {
   bool timedOut = false;
   uint32_t timedOutAtMs = 0;
+  // Waited in earlier waits that a stop cut off (a page layout takes the radio from a sync, the book is
+  // closed), and when the last of them ended. Such a wait is part of the one wait: the next request waits
+  // only for the rest, so a sync that is cut off again and again does not start a full wait each time.
+  uint32_t spentMs = 0;
+  uint32_t spentAtMs = 0;
 
   // Milliseconds a request starting at `nowMs` may wait for the clock (0: fail at once). Never longer than
   // the request's own time limit `requestTimeoutMs`: a delivery before sleep has only what is left of its
   // deadline, and the clock wait must not run past it.
   uint32_t budget(const uint32_t nowMs, const uint32_t requestTimeoutMs) const {
     if (timedOut && static_cast<uint32_t>(nowMs - timedOutAtMs) < kClockRetryMs) return 0;
-    return requestTimeoutMs < kClockWaitMs ? requestTimeoutMs : kClockWaitMs;
+    const uint32_t left = kClockWaitMs - spentRecently(nowMs);
+    return requestTimeoutMs < left ? requestTimeoutMs : left;
   }
   void noteTimeout(const uint32_t nowMs) {
     timedOut = true;
     timedOutAtMs = nowMs;
+    spentMs = 0;
   }
-  void noteReady() { timedOut = false; }
+  // A stop ended a wait after `waitedMs`. When the cut-off waits add up to the whole wait, it has run out.
+  void noteCutOff(const uint32_t nowMs, const uint32_t waitedMs) {
+    const uint32_t before = spentRecently(nowMs);
+    if (waitedMs >= kClockWaitMs - before) {
+      noteTimeout(nowMs);
+      return;
+    }
+    spentMs = before + waitedMs;
+    spentAtMs = nowMs;
+  }
+  void noteReady() {
+    timedOut = false;
+    spentMs = 0;
+  }
+
+ private:
+  // Cut-off waits older than kClockRetryMs no longer count (as a wait that ran out is tried again then).
+  uint32_t spentRecently(const uint32_t nowMs) const {
+    if (static_cast<uint32_t>(nowMs - spentAtMs) >= kClockRetryMs) return 0;
+    return spentMs < kClockWaitMs ? spentMs : kClockWaitMs;
+  }
 };
 
 }  // namespace trust

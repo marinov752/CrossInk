@@ -24,6 +24,8 @@ constexpr uint32_t CLOCK_POLL_MS = 100;
 // created at its first lock, inside a radio session (see trustedtime::init()).
 std::atomic<bool> clockWaitTimedOut{false};
 std::atomic<uint32_t> clockWaitTimedOutAtMs{0};
+std::atomic<uint32_t> clockWaitSpentMs{0};
+std::atomic<uint32_t> clockWaitSpentAtMs{0};
 // The one wait a start with a restored clock gets (trust::restoredClockWait()).
 std::atomic<bool> restoredClockWaited{false};
 
@@ -75,11 +77,28 @@ const char* roots() {
   return trust::kPinnedRootsPem;
 }
 
+trust::ClockWait loadClockWait() {
+  trust::ClockWait wait;
+  wait.timedOut = clockWaitTimedOut.load();
+  wait.timedOutAtMs = clockWaitTimedOutAtMs.load();
+  wait.spentMs = clockWaitSpentMs.load();
+  wait.spentAtMs = clockWaitSpentAtMs.load();
+  return wait;
+}
+
+void storeClockWait(const trust::ClockWait& wait) {
+  clockWaitTimedOutAtMs.store(wait.timedOutAtMs);
+  clockWaitTimedOut.store(wait.timedOut);
+  clockWaitSpentAtMs.store(wait.spentAtMs);
+  clockWaitSpentMs.store(wait.spentMs);
+}
+
 enum class Clock : uint8_t { Ready, NotSet, Aborted };
 
 Clock waitForClock(const std::function<bool()>& shouldAbort, const uint32_t timeoutMs) {
   if (trust::clockReady(clockNow())) {
     clockWaitTimedOut.store(false);
+    clockWaitSpentMs.store(0);
     if (clockOnlyRestored() && !restoredClockWaited.exchange(true)) {
       // The device was off: the clock is the time saved before, so a certificate renewed since would be "not
       // valid yet". Give the network time a moment (once per start), then go on with what there is.
@@ -100,25 +119,31 @@ Clock waitForClock(const std::function<bool()>& shouldAbort, const uint32_t time
     }
     return Clock::Ready;
   }
-  trust::ClockWait wait;
-  wait.timedOut = clockWaitTimedOut.load();
-  wait.timedOutAtMs = clockWaitTimedOutAtMs.load();
+  trust::ClockWait wait = loadClockWait();
   const uint32_t budget = wait.budget(millis(), timeoutMs);
   if (budget > 0) {
     LOG_INF(TAG, "Clock not set: waiting up to %u ms for the network time", static_cast<unsigned>(budget));
     trustedtime::startSync();  // no-op while it is running (every Wi-Fi connect starts it)
     const uint32_t started = millis();
     while (static_cast<uint32_t>(millis() - started) < budget) {
-      if (shouldAbort && shouldAbort()) return Clock::Aborted;
+      if (shouldAbort && shouldAbort()) {
+        // Cut off (a page layout takes the radio, the book is closed): the time waited counts, so the next
+        // request waits for the rest only and a sync cut off again and again still ends at "not sent".
+        const uint32_t now = millis();
+        wait.noteCutOff(now, now - started);
+        storeClockWait(wait);
+        return Clock::Aborted;
+      }
       delay(CLOCK_POLL_MS);
       if (trust::clockReady(clockNow())) {
-        clockWaitTimedOut.store(false);
+        wait.noteReady();
+        storeClockWait(wait);
         trustedtime::note();
         return Clock::Ready;
       }
     }
-    clockWaitTimedOutAtMs.store(millis());
-    clockWaitTimedOut.store(true);
+    wait.noteTimeout(millis());
+    storeClockWait(wait);
   }
   LOG_ERR(TAG,
           "BookFusion request not sent: the clock is not set and no network time arrived, so the server "

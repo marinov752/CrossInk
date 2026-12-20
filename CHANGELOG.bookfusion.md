@@ -121,7 +121,9 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - A sync needs the clock to be set (the certificate dates are checked against it). When the clock was never set,
   the first request waits up to 8 seconds for the network time (never longer than the request itself may take, so
   the delivery before sleep keeps its time limit); if none arrives, nothing is sent and the next sync tries again.
-  The wait counts as part of the request's time: a request that waited gets only the time that is left.
+  The wait counts as part of the request's time: a request that waited gets only the time that is left. A wait that
+  is cut off (a page turn is laid out first, or the book is closed) counts too: the next request waits only for
+  the rest of the 8 seconds, not for 8 more.
 - After the device was switched off, its clock continues from the time it was switched off. The first BookFusion
   request then waits up to 3 seconds for the network time, so a certificate BookFusion renewed in the meantime is
   not refused as "not valid yet". Without a time service the request is sent with the old clock.
