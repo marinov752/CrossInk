@@ -399,8 +399,18 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
         changed = true;
         break;
       case OpResult::Gone:
-        if (op.kind == OpKind::Delete || op.kind == OpKind::AdoptDelete) {
-          map.kill(static_cast<size_t>(index));
+        if (op.kind == OpKind::Delete && !op.present) {
+          // Absent from the list of this job (not a 404 to the DELETE itself): one such list, maybe an
+          // empty or stale reply, does not cancel the deletion, or the next good list would bring the
+          // highlight back. The second complete list without the id settles it. When the reader reads
+          // the list of this job next (`presence` false), that reconcile counts it instead.
+          if (presence) {
+            if (e.missCount < UINT8_MAX) ++e.missCount;
+            if (e.missCount >= 2) map.kill(static_cast<size_t>(index));
+            changed = true;
+          }
+        } else if (op.kind == OpKind::Delete || op.kind == OpKind::AdoptDelete) {
+          map.kill(static_cast<size_t>(index));  // 404 to the DELETE: gone for certain
           changed = true;
         } else if (op.kind == OpKind::Patch) {
           // R2: deleted on BookFusion: the deletion rules of the reconcile (or the edit-wins re-create)
@@ -410,7 +420,10 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
         }
         break;
       case OpResult::Dropped:
-        map.kill(static_cast<size_t>(index));
+        // Nothing to adopt in this list. The create may still have landed (a stale or empty reply): the
+        // deletion waits for a second list before it is given up (the reconcile does not count these).
+        if (e.missCount < UINT8_MAX) ++e.missCount;
+        if (e.missCount >= 2) map.kill(static_cast<size_t>(index));
         changed = true;
         break;
       case OpResult::SkippedEdited:

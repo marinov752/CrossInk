@@ -1076,6 +1076,7 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           pairEntry(e, remotes[static_cast<size_t>(r)], texts);
         } else if (l < 0 && r >= 0) {
           const RemoteRec& remote = remotes[static_cast<size_t>(r)];
+          e.missCount = 0;
           if ((evidence || e.has(kFlagLocalDeleted)) && !remoteEdited(e, remote)) {
             e.set(kFlagLocalDeleted, true);  // the push DELETEs it
           } else if (!remoteDone_[static_cast<size_t>(r)] && places_[static_cast<size_t>(r)].placed) {
@@ -1098,10 +1099,18 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           ++missing;
           absent.push_back(i);
         } else if (complete || evidence) {
+          // Neither the clipping nor, in this list, the highlight. The record makes it a deletion that
+          // waits for its DELETE; one list without the id (an empty or stale reply) does not settle it,
+          // or the next good list would bring the highlight back. Two complete lists without it do, as
+          // for a remote removal. The mark also outlives the record, which this reconcile consumes.
+          if (evidence) e.set(kFlagLocalDeleted, true);
           if (complete) {
-            map.kill(i);
-          } else {
-            e.set(kFlagLocalDeleted, true);
+            if (e.has(kFlagFresh)) {
+              e.set(kFlagFresh, false);  // the first list after a create may lag behind
+            } else {
+              if (e.missCount < UINT8_MAX) ++e.missCount;
+              if (e.missCount >= 2) map.kill(i);
+            }
           }
         }
         break;

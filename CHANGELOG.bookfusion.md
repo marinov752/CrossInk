@@ -110,6 +110,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- A highlight deleted on the device no longer comes back after one bad reply from BookFusion. If the deletion had
+  not been sent yet and BookFusion answered once with an empty or outdated list, the device forgot the deletion and
+  the next sync brought the highlight back. The deletion now waits; it is only given up after two complete lists in
+  a row do not have the highlight (then it is gone on BookFusion anyway).
 - A note edit that BookFusion refuses is no longer undone. The next sync used to put the old note from BookFusion
   back over the one typed on the device. The typed note now stays on the device; it is sent again when you change
   it, and if the note changes on BookFusion as well the two are joined.

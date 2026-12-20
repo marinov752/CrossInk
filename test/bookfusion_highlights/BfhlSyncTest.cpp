@@ -1659,3 +1659,156 @@ TEST(BfhlSync, ANoteInConflictIsReadOnlyAndNeverOverwritesBookFusion) {
   w.push();
   EXPECT_EQ(w.server[0].note, "short note typed here\n[BookFusion] shortened there");
 }
+
+// B-H5: a deletion made on the device that has not reached BookFusion yet. One list without the highlight
+// (an empty or stale reply) used to forget the deletion; the next good list then brought the highlight back.
+TEST(BfhlSync, OneEmptyListDoesNotCancelAPendingDeleteAtOpen) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 2u);
+  w.removeLocal(w.localIndexOf("quick brown"), /*withEvidence=*/true);
+  w.reconcile(false);  // the exit refresh queues the DELETE; its delivery never runs
+  ASSERT_TRUE(w.map.hasPushWork());
+  const std::vector<RemoteH> real = w.server;
+  w.server.clear();  // one empty reply
+  w.reconcile();
+  EXPECT_TRUE(w.map.hasPushWork());  // the deletion is still pending
+  w.server = real;
+  w.reconcile();
+  EXPECT_EQ(w.last.imported + w.last.restored, 0u);  // the deleted highlight does not come back
+  EXPECT_EQ(w.local.size(), 1u);
+  w.push();
+  ASSERT_EQ(w.server.size(), 1u);  // ... and is deleted on BookFusion
+  EXPECT_EQ(w.server[0].id, 2u);
+}
+
+TEST(BfhlSync, OneEmptyListDoesNotCancelAPendingDeleteInADelivery) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  w.removeLocal(w.localIndexOf("quick brown"), /*withEvidence=*/true);
+  w.reconcile(false);
+  const std::vector<RemoteH> real = w.server;
+  w.server.clear();
+  const BookPush p = w.push();  // the exit delivery gets an empty list
+  ASSERT_EQ(p.ops.size(), 1u);
+  EXPECT_EQ(p.ops[0].kind, OpKind::Delete);
+  EXPECT_EQ(p.ops[0].result, OpResult::Gone);
+  EXPECT_TRUE(w.map.hasPushWork());
+  w.server = real;
+  w.push();
+  ASSERT_EQ(w.server.size(), 1u);
+  EXPECT_EQ(w.server[0].id, 2u);
+  w.reconcile();
+  EXPECT_EQ(w.last.imported + w.last.restored, 0u);
+  EXPECT_EQ(w.local.size(), 1u);
+}
+
+// A highlight really gone on BookFusion too: the second complete list without it settles the deletion (no
+// delivery repeats for ever).
+TEST(BfhlSync, APendingDeleteIsDroppedAfterTwoListsWithoutTheHighlight) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  w.removeLocal(w.localIndexOf("quick brown"), true);
+  w.reconcile(false);
+  w.server.erase(w.server.begin());  // deleted on the phone as well
+  w.push();
+  EXPECT_TRUE(w.map.hasPushWork());
+  w.push();
+  EXPECT_FALSE(w.map.hasPushWork());
+  EXPECT_EQ(w.map.findRemote(1), -1);
+  EXPECT_EQ(w.server.size(), 1u);
+  // The same through two opens.
+  World v;
+  v.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  v.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  v.reconcile();
+  v.removeLocal(v.localIndexOf("quick brown"), true);
+  v.reconcile(false);
+  v.server.erase(v.server.begin());
+  v.reconcile();
+  EXPECT_TRUE(v.map.hasPushWork());
+  v.reconcile();
+  EXPECT_FALSE(v.map.hasPushWork());
+  EXPECT_EQ(v.map.findRemote(1), -1);
+  EXPECT_EQ(v.local.size(), 1u);
+}
+
+// S4 still holds: the list of one job counts once, whether the push or the reader reads it.
+TEST(BfhlSync, OneJobCountsOnceForAPendingDelete) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  w.removeLocal(w.localIndexOf("quick brown"), true);
+  w.reconcile(false);
+  const std::vector<RemoteH> real = w.server;
+  w.server.clear();
+  w.push(false, /*presence=*/false);  // the open follow-up: the reader reconciles the same list next
+  w.reconcile();
+  EXPECT_TRUE(w.map.hasPushWork());
+  w.server = real;
+  w.push();
+  ASSERT_EQ(w.server.size(), 1u);
+  EXPECT_EQ(w.server[0].id, 2u);
+}
+
+// The same for a create that landed and was then deleted here: one list without it does not drop the
+// deletion (the highlight would be imported back by the next good list).
+TEST(BfhlSync, OneEmptyListDoesNotCancelTheDeleteOfALandedCreate) {
+  World w;
+  w.addLocal("lazy dog", 0, 35, 43);
+  w.reconcile();
+  w.push(/*loseReplies=*/true);
+  ASSERT_EQ(w.server.size(), 1u);
+  w.removeLocal(0, true);
+  w.reconcile(false);
+  const std::vector<RemoteH> real = w.server;
+  w.server.clear();
+  const BookPush p = w.push();
+  ASSERT_EQ(p.ops.size(), 1u);
+  EXPECT_EQ(p.ops[0].result, OpResult::Dropped);
+  EXPECT_TRUE(w.map.hasPushWork());
+  w.server = real;
+  w.push();
+  EXPECT_TRUE(w.server.empty());
+  w.reconcile();
+  EXPECT_TRUE(w.local.empty());
+  // Never landed after all: two lists without it end the wait.
+  World v;
+  v.addLocal("lazy dog", 0, 35, 43);
+  v.reconcile();
+  v.push(/*loseReplies=*/true);
+  v.removeLocal(0, true);
+  v.reconcile(false);
+  v.server.clear();
+  v.push();
+  EXPECT_TRUE(v.map.hasPushWork());
+  v.push();
+  EXPECT_FALSE(v.map.hasPushWork());
+  EXPECT_TRUE(v.map.entries.empty());
+}
+
+// A DELETE BookFusion answers with 404 is proof: the pair goes at once.
+TEST(BfhlSync, ADeleteAnsweredWith404SettlesAtOnce) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.reconcile();
+  w.removeLocal(w.localIndexOf("quick brown"), true);
+  w.reconcile(false);
+  BookPush p;
+  ASSERT_EQ(buildPush(w.map, kBook, p), 1u);
+  p.scanned = true;
+  p.listComplete = true;
+  p.ops[0].present = true;  // the list had it; it went between the list and the DELETE
+  p.ops[0].result = OpResult::Gone;
+  applyPush(w.map, p, false);
+  EXPECT_FALSE(w.map.hasPushWork());
+  EXPECT_EQ(w.map.findRemote(1), -1);
+}

@@ -31,10 +31,10 @@ enum class OpResult : uint8_t {
   LostReply,        // POST 2xx without a readable id: the next search adopts it
   Rejected,         // 4xx
   Done,             // PATCH/DELETE 2xx
-  Gone,             // 404, or absent from a complete list
+  Gone,             // 404, or absent from a complete list (a DELETE then waits for a second such list)
   SkippedConflict,  // PATCH: the remote value moved since the base (the reconcile merges)
   SkippedEdited,    // DELETE: edited on BookFusion after the local removal (the edit wins)
-  Dropped,          // AdoptDelete: nothing to adopt in a complete list
+  Dropped,          // AdoptDelete: nothing to adopt in a complete list (given up after the second one)
   Failed,           // network error or 5xx
 };
 const char* opKindName(OpKind kind);
