@@ -945,6 +945,10 @@ void WebDAVHandler::urlEncodePath(const String& path, String& out) const {
 
 bool WebDAVHandler::isProtectedPath(const String& path) const {
   if (protectedpaths::isSensitivePath(path.c_str())) return true;
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: a plugin's plain-text sign-in token never leaves over the network.
+  if (protectedpaths::isPluginTokenFile(path.c_str())) return true;
+#endif
   // Check every segment of the path, not just the last one.
   // This prevents access to e.g. /.hidden/somefile or /System Volume Information/foo
   int start = 0;

@@ -5,11 +5,18 @@
 
 #include <string>
 
+#include "../bookfusion/BookFusionConfig.h"
+
 // Credential stores no web request (file manager, plugin endpoints) or plugin
 // manifest may read or write: their passwords are obfuscated with a device
 // key, so the files must stay on the device. Mirrors the getFilePath() of
 // WifiCredentialStore, OpdsServerStore and KOReaderCredentialStore. Prefix
 // match, so the stores' temp/backup siblings are covered too.
+// CrossInk fork: "/.crosspoint/bookfusion" is a prefix on purpose. It covers the
+// sign-in store (bookfusion.json), the per-book states (bookfusion/), the
+// highlight maps (bookfusion-hl/) and the recovery file with note text
+// (bookfusion-recovery/): a network client that could rewrite a map could make
+// the next sync delete highlights on BookFusion.
 namespace protectedpaths {
 
 inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/xfer",
@@ -22,7 +29,14 @@ inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/xfer",
                                                   "/.crosspoint/settings.json",
                                                   "/.crosspoint/settings.bin",
                                                   "/.crosspoint/crossink-settings.json",
-                                                  "/.crosspoint/bookfusion.json"};
+                                                  "/.crosspoint/bookfusion"};
+
+#if CROSSINK_BOOKFUSION
+// The one file under the BookFusion prefix that stays reachable: the sync log
+// holds no token and no book or note text (ids, counts, status codes), and it
+// is how a sync problem is diagnosed over File Transfer.
+inline constexpr const char* BOOKFUSION_SYNC_LOG = "/.crosspoint/bookfusion/sync.log";
+#endif
 
 // SdFat also opens a name by its generated 8.3 alias (".crosspoint" is
 // CROSSP~1), which no spelling check can map back to the long name.
@@ -80,6 +94,9 @@ inline bool isSensitivePath(const char* path, const bool includeParents = false,
     }
     seg += len;
   }
+#if CROSSINK_BOOKFUSION
+  if (strcasecmp(canon.c_str(), BOOKFUSION_SYNC_LOG) == 0) return false;
+#endif
   for (const char* file : SENSITIVE_FILES) {
     if (transferFilesOnly && file != SENSITIVE_FILES[0] && file != SENSITIVE_FILES[1]) continue;
     // FAT names are case-insensitive.
@@ -90,6 +107,43 @@ inline bool isSensitivePath(const char* path, const bool includeParents = false,
   }
   return false;
 }
+
+#if CROSSINK_BOOKFUSION
+// CrossInk fork: a plugin keeps its sign-in token as plain JSON in "token.json"
+// in its own folder (the BookFusion plugin declares token {file: "token.json"}).
+// The firmware reads and writes that file itself, so it cannot be a sensitive
+// path; the web file manager, WebDAV and GET /plugin use this check instead and
+// never hand the file to a network client. The name is matched wherever the
+// file sits, so moving or renaming its folder does not expose it. True also for
+// a path this cannot judge.
+inline bool isPluginTokenFile(const char* path) {
+  if (!path) return true;
+  // The last real segment, named the way SdFat would open it (see isSensitivePath).
+  const char* nameFirst = nullptr;
+  const char* nameLast = nullptr;
+  for (const char* seg = path; *seg;) {
+    while (*seg == '/') seg++;
+    const char* end = strchr(seg, '/');
+    const size_t len = end ? static_cast<size_t>(end - seg) : strlen(seg);
+    if (len == 2 && seg[0] == '.' && seg[1] == '.') return true;  // no caller needs a parent reference
+    const char* first = seg;
+    const char* last = seg + len;
+    while (first < last && *first == ' ') first++;
+    while (last > first && (last[-1] == '.' || last[-1] == ' ')) last--;
+    if (first < last) {
+      nameFirst = first;
+      nameLast = last;
+    }
+    seg += len;
+  }
+  if (!nameFirst) return false;
+  const size_t length = static_cast<size_t>(nameLast - nameFirst);
+  static constexpr char NAME[] = "token.json";
+  if (length == sizeof(NAME) - 1 && strncasecmp(nameFirst, NAME, length) == 0) return true;
+  // Its 8.3 alias (TOKEN~1.JSO).
+  return length > 6 && strncasecmp(nameFirst, "token~", 6) == 0 && isShortAlias(nameFirst, nameLast);
+}
+#endif
 
 // A plugin-supplied path (web request or device.json): absolute, no parent
 // refs, not a credential store.

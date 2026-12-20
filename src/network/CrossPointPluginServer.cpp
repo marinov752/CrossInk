@@ -158,6 +158,14 @@ void CrossPointWebServer::handlePluginFile() const {
     return;
   }
   const std::string path = pluginDir + "/" + file.c_str();
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: this endpoint needs no login. A plugin's sign-in token and
+  // the credential stores are not plugin assets.
+  if (protectedpaths::isPluginTokenFile(path.c_str()) || protectedpaths::isSensitivePath(path.c_str())) {
+    server->send(404, "text/plain", "not found");
+    return;
+  }
+#endif
   HalFile f = Storage.open(path.c_str(), O_RDONLY);
   if (!f || !f.isOpen() || f.isDirectory()) {
     f.close();

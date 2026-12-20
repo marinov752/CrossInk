@@ -103,6 +103,15 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   rolled back by itself; the crash report screen and the SD recovery mode (hold Down while pressing Power) still
   work.
 
+### Security
+
+- File Transfer (the web file manager, WebDAV and plugin pages) no longer hands out a plugin's `token.json`, the
+  plain-text sign-in of the BookFusion plugin. Before, anyone on the same Wi-Fi could download it while File
+  Transfer was on. The plugin itself and "Use BookFusion plugin sign-in" keep working.
+- All BookFusion folders on the card (`/.crosspoint/bookfusion`, `bookfusion-hl`, `bookfusion-recovery`) are closed
+  to File Transfer and to plugins, also with "Show hidden files" on. Before, only the sign-in file was; a device on
+  the same Wi-Fi could read note text or change the sync records. `bookfusion/sync.log` stays readable.
+
 ### Changed
 
 - Image descriptions inside books no longer shift the reading position used for sync. Page numbers and saved

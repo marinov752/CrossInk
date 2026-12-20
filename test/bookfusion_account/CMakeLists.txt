@@ -46,3 +46,14 @@ target_compile_options(BookFusionAccountTest PRIVATE
 target_link_options(BookFusionAccountTest PRIVATE -fsanitize=address,undefined)
 target_link_libraries(BookFusionAccountTest PRIVATE GTest::gtest_main ArduinoJson)
 gtest_discover_tests(BookFusionAccountTest)
+
+# What a network client may not reach of BookFusion's files (src/network/ProtectedPaths.h, header only).
+# SIMULATOR_DEVICE_X4_PRO=1 makes BookFusionConfig.h set CROSSINK_BOOKFUSION, as the X4 Pro builds do.
+add_executable(BookFusionProtectedPathsTest BookFusionProtectedPathsTest.cpp)
+target_include_directories(BookFusionProtectedPathsTest PRIVATE ${REPO_ROOT}/src)
+target_compile_definitions(BookFusionProtectedPathsTest PRIVATE SIMULATOR_DEVICE_X4_PRO=1)
+target_compile_options(BookFusionProtectedPathsTest PRIVATE
+  -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+target_link_options(BookFusionProtectedPathsTest PRIVATE -fsanitize=address,undefined)
+target_link_libraries(BookFusionProtectedPathsTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(BookFusionProtectedPathsTest)
