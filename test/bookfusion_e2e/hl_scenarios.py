@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h14).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h15).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -1037,6 +1037,56 @@ def h14_oversize(ctx):
     return res
 
 
+# ---- h15 -----------------------------------------------------------------------------------------------
+
+def h15_list_too_large(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h15", "A list over the device's limits (more than 2000 highlights, or a reply over 6 MiB) is "
+                        "logged as list_too_large; only the one search is sent (no paging), nothing is created "
+                        "or deleted")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    rng = span(ch[4], "Para 4.8: ", 4, 7)
+    clip = bfhl.native_clipping(4, ch[4].fw_text[rng[0]:rng[1]], TS + 40, rng[0], rng[1], "Chapter 4", 200)
+    fp = bfhl.local_fp(clip["timestamp"], 4, clip["text"])
+    position = b.remote_position(ctx["early"], T_REMOTE)
+
+    def many(count, note=None):
+        # Highlights without a chapter or offsets: nothing to place (and no say about the edition), so the
+        # run stays short.
+        items = []
+        for i in range(count):
+            item = {"id": 20000 + i, "book_id": 101, "quote_text": "invented quote %d" % i, "quote_prefix": "",
+                    "quote_suffix": "", "color": "#ffff33", "added_at": ADDED, "updated_at": ADDED}
+            if note:
+                item["note"] = note
+            items.append(item)
+        return items
+
+    for name, items in (("count", many(2001)), ("bytes", many(1800, "n" * 3600))):
+        base = b.make_sd("h15-" + name, open_book=True)
+        bfhl.write_clippings(base, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+        code, log, reqs, _ = b.run_sim(base, routes(position, items), ["9000:BACK", "20000:QUIT"], timeout=90)
+        common(res, log, reqs, code)
+        lines = hl_lines(base)
+        for line in lines:
+            res.note("%s sync.log: %s" % (name, line))
+        res.ok(any("list_too_large" in l for l in lines), "%s: sync.log names the outcome list_too_large" % name,
+               "; ".join(lines))
+        searches = [r for r in hreqs(base) if r["path"].startswith("/api/user/highlights/search")]
+        res.ok(bool(searches) and all((r["body"] or "") == '{"book_id":101}' for r in searches),
+               "%s: every search is the plain full-list request (no page parameter)" % name,
+               str(hsummary(searches)[:4]))
+        res.ok(not writes(hreqs(base)), "%s: nothing created, changed or deleted on BookFusion" % name,
+               str(hsummary(writes(hreqs(base)))))
+        res.ok(len(bfhl.remote_items(base)) == len(items), "%s: BookFusion still holds every highlight" % name,
+               str(len(bfhl.remote_items(base))))
+        e = entry_for(bfhl.read_map(base, 101), fp=fp)
+        res.ok(len(clips(base)) == 1 and e is not None and e["state"] == "Creating",
+               "%s: the clipping made here is kept, its create waits in the map" % name,
+               "%d clippings, entry %s" % (len(clips(base)), e and (e["state"], e["flagNames"])))
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
                 h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
-                h13_unreadable_map, h14_oversize]
+                h13_unreadable_map, h14_oversize, h15_list_too_large]

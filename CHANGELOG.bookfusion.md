@@ -146,6 +146,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   deliveries the book's automatic sending paused. The device now reads such a highlight's id, position, colour,
   dates and note fingerprint and treats the list as complete. The highlight itself is not shown on the device
   (its text is too long to load) and is left unchanged on BookFusion.
+- A highlight list too large for the device is now named in `sync.log` as `list_too_large` instead of looking
+  like a partial list or a lost connection. The limits are 2000 highlights per book and a 6 MB reply. BookFusion
+  sends a book's whole list in one reply and has no second page, so the device does not ask for more: imports and
+  note changes from the part it read still apply, and nothing is created or deleted for that book.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

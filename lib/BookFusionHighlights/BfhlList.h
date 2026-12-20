@@ -68,6 +68,15 @@ long parseTotalCount(const char* text, size_t length);
 inline bool listComplete(const ListStats& stats, const long totalCount) {
   return stats.complete() && totalCount >= 0 && static_cast<unsigned long>(totalCount) == stats.kept;
 }
+// "List too large": a reply this device cannot take whole. BookFusion sends a book's full list in one reply
+// and has no second page (page=2 is an error), so there is nothing to fetch in parts: the list stays partial
+// (imports and note changes still apply, nothing is created or deleted from it) and the log names the reason.
+// The two limits: more highlights than `kMaxRemote` (ListStats::truncated), or a reply body larger than the
+// list file may grow. `contentLength` is the reply's content-length header (null when absent or sent twice).
+inline bool replyTooLarge(const char* contentLength, const size_t length, const size_t maxBytes) {
+  const long bytes = parseTotalCount(contentLength, length);
+  return bytes >= 0 && static_cast<unsigned long>(bytes) > maxBytes;
+}
 
 // Texts of one element, read again by file offset (imports and merges).
 struct RemoteTexts {

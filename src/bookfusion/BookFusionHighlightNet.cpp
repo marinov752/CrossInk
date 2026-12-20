@@ -61,6 +61,7 @@ bool stopRequested(void* context) {
 int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::string& token, const net::AbortFn& stop,
                  const uint32_t deadlineMs) {
   book.totalCount = -1;
+  book.listTooLarge = false;
   if (stop && stop()) return net::kNotSent;
   const uint32_t timeoutMs = timeoutFor(deadlineMs, kSearchTimeoutMs);
   if (timeoutMs == 0) return net::kNotSent;
@@ -85,6 +86,12 @@ int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::s
     // Null when the header is absent or sent twice; anything but one plain number is "unknown" (-1), and an
     // unknown count never makes a list complete (hl::listComplete()).
     if (total) book.totalCount = hl::parseTotalCount(total->data(), total->size());
+  }
+  if (status == -1 && session) {
+    // The download stops at kMaxListBytes and reports a transport failure; the reply's own length tells this
+    // apart from a lost connection. There is no second page to ask for: the outcome is logged as such.
+    const std::string* length = session->getUniqueHeader("content-length");
+    book.listTooLarge = length && hl::replyTooLarge(length->data(), length->size(), kMaxListBytes);
   }
   // After a stop the main task may own SD (sleep, a cancel that timed out): it removes the file itself.
   if (!ok2xx(status) && !(stop && stop())) Storage.remove(path.c_str());

@@ -366,3 +366,36 @@ TEST(BfhlList, ACompleteListNeedsItsExactCount) {
   const ListStats cut = parse("[" + element(1) + "," + element(2), recs);
   EXPECT_FALSE(listComplete(cut, 2));
 }
+
+// "List too large" is told apart from a lost connection by the reply's own length; BookFusion has no second
+// page, so a list over a limit is reported, never fetched in parts.
+TEST(BfhlList, AReplyOverTheByteLimitIsTooLarge) {
+  const size_t limit = 6 * 1024 * 1024;
+  const auto tooLarge = [limit](const char* header) {
+    return replyTooLarge(header, header ? std::char_traits<char>::length(header) : 0, limit);
+  };
+  EXPECT_TRUE(tooLarge("6291457"));
+  EXPECT_TRUE(tooLarge("90000000"));
+  EXPECT_FALSE(tooLarge("6291456"));
+  EXPECT_FALSE(tooLarge("120"));
+  EXPECT_FALSE(tooLarge(nullptr));  // chunked, absent or sent twice: not known
+  EXPECT_FALSE(tooLarge(""));
+  EXPECT_FALSE(tooLarge("lots"));
+}
+
+// More highlights than the cap: the list is cut there, is not complete whatever the count header says, and
+// says why (ListStats::truncated is the "list too large" outcome of the log).
+TEST(BfhlList, AListOverTheHighlightCapIsTruncatedNotComplete) {
+  std::string json = "[";
+  for (uint32_t i = 1; i <= 6; ++i) json += (i > 1 ? "," : "") + element(i);
+  json += "]";
+  std::vector<RemoteRec> recs;
+  ListParser parser;
+  ASSERT_TRUE(parser.begin());
+  MemorySource source(json.data(), json.size());
+  const ListStats stats = parser.parse(source, 11, &collect, &recs, 5);
+  EXPECT_TRUE(stats.truncated);
+  EXPECT_EQ(stats.kept, 5u);
+  EXPECT_FALSE(listComplete(stats, 5));
+  EXPECT_FALSE(listComplete(stats, 6));
+}
