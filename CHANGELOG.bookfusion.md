@@ -155,3 +155,9 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - When BookFusion refuses a position sent automatically because the book is no longer in the library (or for another
   reason), the Last sync line now says so. "Sync now" reports a deleted book as "book not in your library" instead of
   "did not accept the position".
+- An X4 Pro firmware built on a PC (`pio run -e x4-pro`) now also looks for updates in this fork. Before, only the
+  firmware made by the release workflow did; a local build would have offered upstream CrossInk updates, which
+  remove BookFusion sync.
+- Releases: the release workflow only runs from the `bookfusion` branch, gives the build no access token, uses
+  actions pinned by commit, and refuses a version that is not above the latest release (so "latest" cannot move
+  backwards after a deleted tag or a run from an old state).

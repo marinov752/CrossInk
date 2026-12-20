@@ -26,6 +26,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback, void*, s
 #include "network/HttpDownloader.h"
 #include "network/WifiPowerSaveGuard.h"
 
+// CrossInk BookFusion fork: BookFusion builds default to the fork's releases
+// (the header defines nothing on other targets).
+#include "bookfusion/BookFusionOtaUrl.h"
+
 namespace {
 #ifndef CROSSINK_OTA_RELEASE_URL
 #define CROSSINK_OTA_RELEASE_URL "https://api.github.com/repos/uxjulia/CrossInk/releases/latest"

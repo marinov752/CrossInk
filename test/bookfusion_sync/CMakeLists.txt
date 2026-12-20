@@ -84,3 +84,10 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME BookFusionFixturePrivacy
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/privacy_fixture_check.py ${REPO_ROOT})
 endif()
+
+# Release and merge housekeeping (review 2026-12-20, task 11): the release
+# workflow, the update address of BookFusion builds, the release numbering.
+if(Python3_Interpreter_FOUND)
+  add_test(NAME BookFusionHousekeeping
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/housekeeping_check.py ${REPO_ROOT})
+endif()

@@ -1,7 +1,8 @@
 # CrossInk fork: builds the Xteink X4 Pro firmware with BookFusion sync and publishes it as
 # the latest release of this repository. Firmware built here checks this repository's
 # releases for updates, so the X4 Pro finds each new release under
-# Settings > System > Check for Updates. Start it from the Actions tab with "Run workflow".
+# Settings > System > Check for Updates. Start it from the Actions tab with "Run workflow"
+# on the bookfusion branch (no other branch can release).
 name: BookFusion X4 Pro release
 
 on:
@@ -12,12 +13,15 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: write
+# No token permissions by default; the release job asks for what it needs.
+permissions: {}
 
 concurrency:
   group: bookfusion-release
   cancel-in-progress: false
+
+env:
+  RELEASE_BRANCH: bookfusion
 
 jobs:
   release:
@@ -25,36 +29,72 @@ jobs:
     if: github.repository != 'uxjulia/CrossInk'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write # create the release; only the two steps that set GH_TOKEN receive the token
     steps:
-      - uses: actions/checkout@v6
+      - name: Allow the release branch only
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/${RELEASE_BRANCH}" ]; then
+            echo "::error::Releases are made from the ${RELEASE_BRANCH} branch only (this run: ${REF})"
+            exit 1
+          fi
+
+      # Actions are pinned by commit. The token is not left in .git/config, so the build and
+      # test code that runs below cannot use it.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           submodules: recursive
           fetch-depth: 0
+          persist-credentials: false
 
       # Releases are <CrossInk version>.<build>, e.g. v2.0.0.1, v2.0.0.2, then v2.0.1.1 after
       # merging CrossInk 2.0.1. The X4 Pro compares four numeric segments, so each build is
-      # newer than the one before and than the CrossInk version it is based on.
+      # newer than the one before and than the CrossInk version it is based on. A version that
+      # is not above the current latest release is refused (scripts/bookfusion_release_version.py).
       - name: Resolve the release version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           base="$(sed -n '/^\[crossink\]$/,/^\[/s/^version = //p' platformio.ini | head -n1 | tr -d '[:space:]')"
-          if [[ ! "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Unexpected [crossink] version '$base' in platformio.ini"
-            exit 1
-          fi
-          git fetch --tags --force origin
-          last=0
-          for tag in $(git tag -l "v${base}.*"); do
-            build="${tag#v${base}.}"
-            if [[ "$build" =~ ^[0-9]+$ ]] && (( build > last )); then last=$build; fi
-          done
-          version="${base}.$((last + 1))"
+          # Tags and the latest release come from the API: the checkout holds no credentials.
+          gh api --paginate "repos/${REPO}/tags" --jq '.[].name' > "$RUNNER_TEMP/tags.txt"
+          latest="$(gh release list --repo "$REPO" --limit 100 --exclude-drafts --exclude-pre-releases \
+            --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          version="$(python3 scripts/bookfusion_release_version.py --base "$base" --latest "$latest" \
+            < "$RUNNER_TEMP/tags.txt")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Release version: v$version"
+          echo "Release version: v$version (latest release before: ${latest:-none})"
 
-      - uses: ./.github/actions/setup-platformio
+      # The steps of .github/actions/setup-platformio, with the actions pinned by commit.
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          cache-scope: bookfusion-x4-pro
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          # The penv is tied to the runner's Python, so recreate it on each job.
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: ${{ runner.os }}-platformio-py3.14-core6.1.19-penv-v2-bookfusion-x4-pro-${{ hashFiles('platformio.ini', 'platformio.local.example.ini') }}
+
+      - name: Install PlatformIO Core
+        run: |
+          uv venv --python "$pythonLocation/bin/python" "$HOME/.platformio/penv"
+          uv pip install --python "$HOME/.platformio/penv/bin/python" "pioarduino==6.1.19"
+          echo "$HOME/.platformio/penv/bin" >> "$GITHUB_PATH"
+          "$HOME/.platformio/penv/bin/pio" --version
 
       - name: BookFusion native tests
         run: |
@@ -65,15 +105,15 @@ jobs:
             cmake --build "build-tests/bookfusion_${suite}" -j "$jobs"
             ctest --test-dir "build-tests/bookfusion_${suite}" --output-on-failure -j "$jobs" --timeout 900
           done
-          # The X4 Pro layout memory floor lives in upstream's test tree (test/memory_policy).
+          # The X4 Pro layout memory floor and the fork's section cache format live in upstream's test tree.
           cmake -S test -B build-tests/upstream -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build-tests/upstream -j "$jobs" --target BookFusionLayoutGuardTest BackgroundBuildMemoryGuardTest
-          ctest --test-dir build-tests/upstream --output-on-failure -R '^(BookFusionLayoutGuardTest|BackgroundBuildMemoryGuardTest)\.'
+          cmake --build build-tests/upstream -j "$jobs" --target BookFusionLayoutGuardTest BackgroundBuildMemoryGuardTest BookFusionSectionCacheTest
+          ctest --test-dir build-tests/upstream --output-on-failure -R '^(BookFusionLayoutGuardTest|BackgroundBuildMemoryGuardTest|BookFusionSectionCacheTest)\.'
 
+      # The update address (this fork's releases) is the default of every BookFusion build: src/bookfusion/BookFusionOtaUrl.h.
       - name: Build the X4 Pro firmware
         env:
           CROSSINK_RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          PLATFORMIO_BUILD_FLAGS: '-DCROSSINK_OTA_RELEASE_URL=\"https://api.github.com/repos/${{ github.repository }}/releases/latest\"'
         run: pio run -j1 -e x4-pro
 
       - name: Check the firmware
@@ -92,7 +132,11 @@ jobs:
           assert image[12] == 9, 'not an ESP32-S3 image'
           PY
           if ! grep -aqF "https://api.github.com/repos/${REPO}/releases/latest" "$f"; then
-            echo "::error::The firmware does not check this repository for updates"
+            echo "::error::The firmware does not check this repository for updates (see src/bookfusion/BookFusionOtaUrl.h)"
+            exit 1
+          fi
+          if grep -aqF "https://api.github.com/repos/uxjulia/CrossInk/releases/latest" "$f"; then
+            echo "::error::The firmware would follow upstream CrossInk's updates"
             exit 1
           fi
           if ! grep -aqF "${VERSION}-x4-pro" "$f"; then
@@ -109,6 +153,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
           FIRMWARE: ${{ steps.firmware.outputs.path }}
           NOTES: ${{ inputs.notes }}
@@ -124,6 +169,7 @@ jobs:
             echo "Changes: see CHANGELOG.bookfusion.md."
           } > release-notes.md
           gh release create "v${VERSION}" "$FIRMWARE" \
+            --repo "$REPO" \
             --target "$GITHUB_SHA" \
             --title "v${VERSION} (BookFusion, X4 Pro)" \
             --notes-file release-notes.md \
