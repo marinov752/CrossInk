@@ -110,6 +110,13 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- PNG and GIF pictures are no longer left out of chapters after a BookFusion sync. On the X4 Pro a Wi-Fi session
+  leaves the largest free block of fast memory at about 31 KB until the next restart, and a PNG or GIF was laid
+  out and drawn only with a 48 KB (44 KB) block of it, so every such picture of a chapter laid out afterwards was
+  missing. That block is the picture's decoder and the buffer used to read it from the EPUB, and on the X4 Pro
+  both come from the extra memory (PSRAM). The check now asks the extra memory for the block and the fast memory
+  only for the small rest, as it already did for JPEG. Other devices keep the old check.
+
 - Unsent work is no longer left waiting for the next sleep. Opening File Transfer (or another screen that uses
   the radio) right after closing a book cuts that sync off, and File Transfer restarts the device, so the
   position stayed on the device until the next sleep or book close. Now the Home screen looks for unsent

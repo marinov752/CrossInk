@@ -11,6 +11,7 @@
 
 #include <cstring>
 
+#include "../BookFusionImageBudget.h"
 #include "DirectPixelWriter.h"
 #include "DitherUtils.h"
 #include "PixelCache.h"
@@ -263,7 +264,13 @@ bool GifToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
   sourceDimensions = {static_cast<int16_t>(info.canvasWidth), static_cast<int16_t>(info.canvasHeight)};
 
   const size_t freeHeap = ESP.getFreeHeap();
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork (X4 Pro): the decoder object below comes from PSRAM (BookFusionImageBudget.h).
+  if (!BookFusionImageBudget::decoderFitsPsram(sizeof(AnimatedGIF)) &&
+      (freeHeap < MIN_FREE_HEAP_FOR_GIF || ESP.getMaxAllocHeap() < sizeof(AnimatedGIF))) {
+#else
   if (freeHeap < MIN_FREE_HEAP_FOR_GIF || ESP.getMaxAllocHeap() < sizeof(AnimatedGIF)) {
+#endif
     LOG_ERR("GIF", "Not enough heap for GIF decoder (%u free, need %u)", freeHeap, MIN_FREE_HEAP_FOR_GIF);
     return false;
   }

@@ -69,6 +69,13 @@ target_compile_definitions(BookFusionLayoutGuardTest PRIVATE ARDUINO_ARCH_ESP32=
 target_link_libraries(BookFusionLayoutGuardTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(BookFusionLayoutGuardTest)
 
+# CrossInk fork: PSRAM-aware PNG/GIF admission on the X4 Pro (CROSSINK_BOOKFUSION).
+add_executable(BookFusionImageBudgetTest BookFusionImageBudgetTest.cpp)
+target_include_directories(BookFusionImageBudgetTest PRIVATE stubs ${REPO_ROOT}/lib/Memory ${REPO_ROOT}/lib/MemoryBudget ${REPO_ROOT}/lib/miniz/src)
+target_compile_definitions(BookFusionImageBudgetTest PRIVATE ARDUINO_ARCH_ESP32=1 CROSSINK_MEMORY_TEST=1 FREEINK_DEVICE_X4PRO=1)
+target_link_libraries(BookFusionImageBudgetTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(BookFusionImageBudgetTest)
+
 add_executable(CssCacheSourceTest CssCacheSourceTest.cpp)
 target_include_directories(CssCacheSourceTest PRIVATE stubs ${REPO_ROOT}/lib/Epub/Epub/css)
 target_link_libraries(CssCacheSourceTest PRIVATE crosspoint_test_common GTest::gtest_main)
