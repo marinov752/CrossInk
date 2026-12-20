@@ -34,7 +34,21 @@ unsigned long simLayoutDelayMs(const char* name) {
   return value && *value ? std::strtoul(value, nullptr, 10) : 0;
 }
 #endif
+#if CROSSINK_BOOKFUSION
+// CrossInk BookFusion fork: the fork's section caches carry their own magic
+// (bytes 0xFF, "BF", fork layout revision), so they can never be mistaken for
+// upstream's, whatever SECTION_FILE_VERSION upstream reaches, and the version
+// numbers below stay exactly upstream's (no merge conflict, and an upstream
+// format change still invalidates fork caches).
+// Bump the revision when a fork-only change alters the layout or the payload.
+// r1: injected image alt text no longer advances word source offsets, so
+//     cached word SourceRanges match the BookFusion position walker (this was
+//     "v119"/0xB9 before the fork had its own magic).
+constexpr uint8_t BOOKFUSION_SECTION_REVISION = 1;
+constexpr uint32_t SECTION_CACHE_MAGIC = 0x004642FF | (static_cast<uint32_t>(BOOKFUSION_SECTION_REVISION) << 24);
+#else
 constexpr uint32_t SECTION_CACHE_MAGIC = 0x535843FF;  // bytes: 0xFF, "CXS"
+#endif
 // v62: Text blocks persist source whitespace semantics for font-preview reflow.
 // This changes their serialized payload, so full and suspended section caches
 // must rebuild together.
@@ -66,24 +80,11 @@ constexpr uint32_t SECTION_CACHE_MAGIC = 0x535843FF;  // bytes: 0xFF, "CXS"
 // v114: Lower ruled text by a pixel while preserving descender clearance.
 // v115: Center the main letter body between rules independently of descenders.
 // v118: Block spans affect pagination and word sizes carry inline paint flags.
-#if CROSSINK_BOOKFUSION
-// v119 (CrossInk BookFusion): injected image alt text no longer advances word
-// source offsets, so cached word SourceRanges match the BookFusion position walker.
-constexpr uint8_t SECTION_FILE_VERSION = 119;
-#else
 constexpr uint8_t SECTION_FILE_VERSION = 118;
-#endif
 // Suspended incremental build: valid pages plus LUTs and a parse-watermark trailer.
 // Change this with layout or payload changes so stale partial pages cannot resume
 // under a different layout contract.
-#if CROSSINK_BOOKFUSION
-// 0xB9 (CrossInk BookFusion; no upstream revision has used it): with v119
-// above, so a partial build suspended by an earlier firmware (old word source
-// offsets) does not resume either.
-constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xB9;
-#else
 constexpr uint8_t SECTION_FILE_PARTIAL_VERSION = 0xE7;
-#endif
 constexpr uint32_t HEADER_SIZE =
     sizeof(bool) + 4 * sizeof(uint32_t) + sizeof(PublisherFonts) + sizeof(SECTION_CACHE_MAGIC) + sizeof(uint8_t) +
     sizeof(int) + sizeof(float) + sizeof(bool) + sizeof(bool) + sizeof(uint8_t) + sizeof(uint16_t) + sizeof(uint16_t) +

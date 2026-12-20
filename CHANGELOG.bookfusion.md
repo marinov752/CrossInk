@@ -161,3 +161,7 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - Releases: the release workflow only runs from the `bookfusion` branch, gives the build no access token, uses
   actions pinned by commit, and refuses a version that is not above the latest release (so "latest" cannot move
   backwards after a deleted tag or a run from an old state).
+- The book layout cache of this fork now has its own marker instead of its own version number, so it can no longer
+  be confused with a cache written by upstream CrossInk after the next CrossInk merge. The layout cache is rebuilt
+  once after this update (each chapter shows "Indexing" once); reading positions, clippings and highlights are not
+  affected.

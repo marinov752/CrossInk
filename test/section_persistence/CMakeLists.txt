@@ -33,3 +33,16 @@ target_link_libraries(SectionPersistenceTest PRIVATE
 )
 
 gtest_discover_tests(SectionPersistenceTest)
+
+# CrossInk fork: Section.cpp as the X4 Pro builds it (CROSSINK_BOOKFUSION=1): the fork-only cache magic.
+add_executable(BookFusionSectionCacheTest
+  BookFusionSectionCacheTest.cpp
+  SectionPersistenceLinkStubs.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/Section.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/css/CssParser.cpp
+)
+get_target_property(BOOKFUSION_SECTION_INCLUDES SectionPersistenceTest INCLUDE_DIRECTORIES)
+target_include_directories(BookFusionSectionCacheTest PRIVATE ${BOOKFUSION_SECTION_INCLUDES})
+target_compile_definitions(BookFusionSectionCacheTest PRIVATE CROSSINK_BOOKFUSION=1)
+target_link_libraries(BookFusionSectionCacheTest PRIVATE crosspoint_test_common GTest::gtest_main expat)
+gtest_discover_tests(BookFusionSectionCacheTest)
