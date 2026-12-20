@@ -60,6 +60,7 @@ class ZipFile {
     uint32_t compressedSize;     // Compressed size
     uint32_t uncompressedSize;   // Uncompressed size
     uint32_t localHeaderOffset;  // Offset of local file header
+    uint32_t crc32;              // CRC-32 of the uncompressed bytes (central directory)
   };
 
   struct ZipDetails {
@@ -132,6 +133,13 @@ class ZipFile {
   bool close();
   bool loadAllFileStatSlims();
   bool getInflatedFileSize(const char* filename, size_t* size);
+  // Central-directory CRC-32 and uncompressed size of one entry, without reading its data.
+  bool getEntryCrcAndSize(const char* filename, uint32_t* crc32, size_t* uncompressedSize);
+  // Standard zip CRC-32 of len bytes, continuing from crc (start with 0).
+  static uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len);
+  // Reads an already-open file from its current position to the end through buf
+  // (caller-owned, reused for every read) and reports its CRC-32 and byte count.
+  static bool crc32OfOpenFile(HalFile& file, uint8_t* buf, size_t bufSize, uint32_t* crc32, size_t* size);
   // Batch lookup: scan ZIP central dir once and fill sizes for matching targets.
   // targets must be sorted by (hash, len). sizes[target.index] receives uncompressedSize.
   // Returns number of targets matched.
@@ -148,6 +156,9 @@ class ZipFile {
   // These functions will open and close the zip as needed
   uint8_t* readFileToMemory(const char* filename, size_t* size = nullptr, bool trailingNullByte = false);
   bool readStoredFileToStream(const char* filename, Print& out);
+  // Streams one entry to out. When every byte was produced, the CRC-32 of the output is
+  // checked against the central directory's and a mismatch fails the read. An early stop
+  // (allowEarlyStop and a short write) skips the check: the output is partial by design.
   bool readFileToStream(const char* filename, Print& out, size_t chunkSize, bool allowEarlyStop = false);
   std::unique_ptr<ZipFileStreamReader> openFileStream(const char* filename, size_t chunkSize);
 

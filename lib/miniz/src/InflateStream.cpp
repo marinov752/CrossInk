@@ -19,6 +19,11 @@ constexpr size_t STATE_ALIGNED = (sizeof(tinfl_decompressor) + 7) & ~size_t{7};
 
 InflateStream::~InflateStream() { deinit(); }
 
+uint32_t InflateStream::crc32(const uint32_t crc, const uint8_t* data, const size_t len) {
+  if (!data || len == 0) return crc;
+  return static_cast<uint32_t>(mz_crc32(crc, data, len));
+}
+
 size_t InflateStream::requiredStorageSize(const bool streaming) {
   return STATE_ALIGNED + (streaming ? WINDOW_SIZE : 0);
 }

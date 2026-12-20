@@ -23,6 +23,16 @@ target_compile_definitions(InflateStreamStorageTest PRIVATE ARDUINO_ARCH_ESP32=1
 target_link_libraries(InflateStreamStorageTest PRIVATE crosspoint_test_common GTest::gtest_main ZLIB::ZLIB)
 gtest_discover_tests(InflateStreamStorageTest PROPERTIES ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1")
 
+# CrossInk fork: ZipFile::readFileToStream verifies the entry CRC-32 (stored and deflated).
+add_executable(ZipFileCrcTest ZipFileCrcTest.cpp ${REPO_ROOT}/lib/ZipFile/ZipFile.cpp
+  ${REPO_ROOT}/lib/miniz/src/InflateStream.cpp ${REPO_ROOT}/lib/miniz/src/miniz_impl.c
+  ${REPO_ROOT}/lib/Memory/BuildScratch.cpp)
+target_include_directories(ZipFileCrcTest PRIVATE stubs ${REPO_ROOT}/lib/Memory ${REPO_ROOT}/lib/MemoryBudget
+  ${REPO_ROOT}/lib/miniz/src ${REPO_ROOT}/lib/ZipFile)
+target_compile_definitions(ZipFileCrcTest PRIVATE ARDUINO_ARCH_ESP32=1 CROSSINK_MEMORY_TEST=1)
+target_link_libraries(ZipFileCrcTest PRIVATE crosspoint_test_common GTest::gtest_main ZLIB::ZLIB)
+gtest_discover_tests(ZipFileCrcTest PROPERTIES ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1")
+
 add_executable(SdFontBitmapStorageTest SdFontBitmapStorageTest.cpp
   ${REPO_ROOT}/lib/EpdFont/SdCardFont.cpp ${REPO_ROOT}/lib/EpdFont/EpdFont.cpp ${REPO_ROOT}/lib/Utf8/Utf8.cpp)
 target_include_directories(SdFontBitmapStorageTest PRIVATE stubs ${REPO_ROOT}/lib/Memory ${REPO_ROOT}/lib/MemoryBudget ${REPO_ROOT}/lib/EpdFont ${REPO_ROOT}/lib/Utf8)

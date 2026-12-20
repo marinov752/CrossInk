@@ -67,6 +67,10 @@ class InflateStream {
   // Free the decompressor state and window.
   void deinit();
 
+  // Standard zip CRC-32 of len bytes, continuing from crc (start with 0).
+  // miniz's table-driven mz_crc32: a const table in flash, no RAM.
+  static uint32_t crc32(uint32_t crc, const uint8_t* data, size_t len);
+
   // Provide the entire compressed input as one contiguous buffer.
   void setSource(const uint8_t* src, size_t len);
 

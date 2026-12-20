@@ -453,6 +453,7 @@ bool ZipFile::loadAllFileStatSlims() {
     fileStat.compressedSize = entry.compressedSize;
     fileStat.uncompressedSize = entry.uncompressedSize;
     fileStat.localHeaderOffset = entry.localHeaderOffset;
+    fileStat.crc32 = entry.crc32;
     fileStatSlimCache.emplace(itemName, fileStat);
   }
 
@@ -548,7 +549,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
       const uint16_t nameLength = directoryU16(entry + 28);
       if (wanted == std::string_view(reinterpret_cast<const char*>(entry + 46), nameLength)) {
         *fileStat = {directoryU16(entry + 10), directoryU32(entry + 20), directoryU32(entry + 24),
-                     directoryU32(entry + 42)};
+                     directoryU32(entry + 42), directoryU32(entry + 16)};
         return true;
       }
       offset += 46u + nameLength + directoryU16(entry + 30) + directoryU16(entry + 32);
@@ -588,6 +589,7 @@ bool ZipFile::loadFileStatSlim(const char* filename, FileStatSlim* fileStat) {
       fileStat->compressedSize = entry.compressedSize;
       fileStat->uncompressedSize = entry.uncompressedSize;
       fileStat->localHeaderOffset = entry.localHeaderOffset;
+      fileStat->crc32 = entry.crc32;
       // Found it! Update cursor to next entry
       lastCentralDirPos = cursor.position();
       lastCentralDirPosValid = true;
@@ -712,6 +714,34 @@ bool ZipFile::getInflatedFileSize(const char* filename, size_t* size) {
   }
 
   *size = static_cast<size_t>(fileStat.uncompressedSize);
+  return true;
+}
+
+bool ZipFile::getEntryCrcAndSize(const char* filename, uint32_t* crc32, size_t* uncompressedSize) {
+  FileStatSlim fileStat = {};
+  if (!loadFileStatSlim(filename, &fileStat)) return false;
+  if (crc32) *crc32 = fileStat.crc32;
+  if (uncompressedSize) *uncompressedSize = static_cast<size_t>(fileStat.uncompressedSize);
+  return true;
+}
+
+uint32_t ZipFile::crc32Update(const uint32_t crc, const uint8_t* data, const size_t len) {
+  return InflateStream::crc32(crc, data, len);
+}
+
+bool ZipFile::crc32OfOpenFile(HalFile& file, uint8_t* buf, const size_t bufSize, uint32_t* crc32, size_t* size) {
+  if (!file || !buf || bufSize == 0) return false;
+  uint32_t crc = 0;
+  size_t total = 0;
+  while (true) {
+    const int got = file.read(buf, bufSize);
+    if (got < 0) return false;
+    if (got == 0) break;
+    crc = crc32Update(crc, buf, static_cast<size_t>(got));
+    total += static_cast<size_t>(got);
+  }
+  if (crc32) *crc32 = crc;
+  if (size) *size = total;
   return true;
 }
 
@@ -987,6 +1017,10 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
   const uint32_t lookupUs = micros() - started;
   uint32_t readInflateUs = 0;
   uint32_t writeUs = 0;
+  // Running CRC-32 of the bytes handed to out, checked against the central directory once
+  // the whole entry has been produced: a bad read of the archive (or a bad inflate) fails
+  // here instead of being cached. No extra buffer: it runs over the existing chunk.
+  uint32_t producedCrc = 0;
 
   if (fileStat.method == ZIP_METHOD_STORED) {
     // no deflation, just read content
@@ -1017,10 +1051,16 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
         LOG_ERR("ZIP", "Failed to write all output bytes to stream");
         return false;
       }
+      producedCrc = crc32Update(producedCrc, buffer, dataRead);
       remaining -= dataRead;
     }
 
     free(buffer);
+    if (producedCrc != fileStat.crc32) {
+      LOG_ERR("ZIP", "CRC mismatch in %s: expected %08x, got %08x", filename, static_cast<unsigned>(fileStat.crc32),
+              static_cast<unsigned>(producedCrc));
+      return false;
+    }
     LOG_DBG("ZIP", "Stream %s: lookup=%uus read=%uus write=%uus bytes=%u", filename, static_cast<unsigned>(lookupUs),
             static_cast<unsigned>(readInflateUs), static_cast<unsigned>(writeUs),
             static_cast<unsigned>(inflatedDataSize));
@@ -1088,12 +1128,18 @@ bool ZipFile::readFileToStream(const char* filename, Print& out, const size_t ch
           }
           break;
         }
+        producedCrc = crc32Update(producedCrc, outputBuffer, produced);
       }
 
       if (status == InflateStream::Status::Done) {
         if (totalProduced != static_cast<size_t>(inflatedDataSize)) {
           LOG_ERR("ZIP", "Decompressed size mismatch (expected %zu, got %zu)", static_cast<size_t>(inflatedDataSize),
                   totalProduced);
+          break;
+        }
+        if (producedCrc != fileStat.crc32) {
+          LOG_ERR("ZIP", "CRC mismatch in %s: expected %08x, got %08x", filename,
+                  static_cast<unsigned>(fileStat.crc32), static_cast<unsigned>(producedCrc));
           break;
         }
         success = true;
