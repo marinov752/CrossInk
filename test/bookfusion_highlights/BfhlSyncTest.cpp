@@ -59,6 +59,7 @@ class World : public TextSource {
     map.header.accountId = 5;
   }
   int deferAfterSteps = -1;  // > 0: Reconciler::deferRest() after that many steps (a spent time budget)
+  bool rejectPatches = false;  // BookFusion answers every PATCH with a 4xx (nothing changes there)
   // Called after each reconcile step: the user acting in the clipping list while a sliced reconcile runs.
   std::function<void(int step)> midway;
 
@@ -244,6 +245,8 @@ class World : public TextSource {
           op.result = OpResult::Created;
           op.remoteId = r.id;
         }
+      } else if (send == Send::Patch && rejectPatches) {
+        op.result = OpResult::Rejected;
       } else if (send == Send::Patch) {
         RemoteH* r = find(op.remoteId);
         if (!r) {
@@ -1553,4 +1556,106 @@ TEST(BfhlSync, ALandedCreateWithADeletionRecordIsStillDeletedAfterTheRecordWasCo
   w.push();
   EXPECT_TRUE(w.server.empty());
   EXPECT_TRUE(w.local.empty());
+}
+
+// B-H5: a note edit BookFusion refused (4xx) stays on the device. It used to become the "agreed" note, so the
+// next list looked like an edit on BookFusion and pulled the old note back over it.
+TEST(BfhlSync, ARejectedNoteEditIsNotUndoneByTheNextList) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "base", ""});
+  w.reconcile();
+  w.setLocalNote(0, "edited here");
+  w.rejectPatches = true;
+  const BookPush p = w.push();
+  ASSERT_EQ(p.ops.size(), 1u);
+  EXPECT_EQ(p.ops[0].result, OpResult::Rejected);
+  EXPECT_EQ(w.server[0].note, "base");
+  EXPECT_FALSE(w.map.hasPushWork());  // not sent again by every exit or sleep
+  EXPECT_EQ(w.push().ops.size(), 0u);
+  for (int round = 0; round < 2; ++round) {
+    w.reconcile();
+    EXPECT_EQ(w.last.notesPulled, 0u);
+    EXPECT_EQ(w.map.noteOf(w.entry(0)), "edited here");
+    EXPECT_EQ(w.push().ops.size(), 0u);
+  }
+  EXPECT_TRUE(w.recoveries.empty());
+  EXPECT_TRUE(noteAccess(w.map, w.entry(0), 280).editable);  // the user can still change it
+  // A new edit is tried again.
+  w.rejectPatches = false;
+  EXPECT_TRUE(editLocalNote(w.map, w.map.entries[static_cast<size_t>(w.entryFor(0))], "edited again"));
+  EXPECT_TRUE(w.map.hasPushWork());
+  w.push();
+  EXPECT_EQ(w.server[0].note, "edited again");
+  w.reconcile();
+  EXPECT_EQ(w.map.noteOf(w.entry(0)), "edited again");
+  EXPECT_FALSE(w.map.hasPushWork());
+}
+
+// ... and when the note also changes on BookFusion afterwards, both are kept (merged), nothing is dropped.
+TEST(BfhlSync, ARejectedNoteEditIsMergedWithALaterEditOnBookFusion) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "base", ""});
+  w.reconcile();
+  w.setLocalNote(0, "edited here");
+  w.rejectPatches = true;
+  w.push();
+  w.rejectPatches = false;
+  w.server[0].note = "edited there";
+  ++w.server[0].updated;
+  w.reconcile();
+  EXPECT_EQ(w.last.merged, 1u);
+  EXPECT_EQ(w.last.notesPulled, 0u);
+  EXPECT_EQ(w.map.noteOf(w.entry(0)), "edited here\n[BookFusion] edited there");
+  w.push();
+  EXPECT_EQ(w.server[0].note, "edited here\n[BookFusion] edited there");
+}
+
+// A note edited again while the refused PATCH was in flight is not held back by that refusal.
+TEST(BfhlSync, ANoteEditedDuringARejectedPatchIsStillSent) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "base", ""});
+  w.reconcile();
+  w.setLocalNote(0, "first try");
+  BookPush p;
+  ASSERT_EQ(buildPush(w.map, kBook, p), 1u);
+  w.setLocalNote(0, "second try");  // typed while the job runs
+  p.ops[0].result = OpResult::Rejected;
+  applyPush(w.map, p, false);
+  EXPECT_TRUE(w.map.hasPushWork());
+  w.push();
+  EXPECT_EQ(w.server[0].note, "second try");
+}
+
+// B-H5: both sides edited a note and the merge does not fit: the long note stays on BookFusion, the short one
+// on the device. The device must not offer to edit it: the next edit would be sent over the long note.
+TEST(BfhlSync, ANoteInConflictIsReadOnlyAndNeverOverwritesBookFusion) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "base", ""});
+  w.reconcile();
+  w.setLocalNote(0, "short note typed here");
+  const std::string longNote(4090, 'p');  // fits BookFusion, but not together with the local one
+  w.server[0].note = longNote;
+  ++w.server[0].updated;
+  w.reconcile();
+  ASSERT_EQ(w.last.noteConflicts, 1u);
+  ASSERT_TRUE(w.entry(0).has(kFlagNoteConflict));
+  EXPECT_EQ(w.map.noteOf(w.entry(0)), "short note typed here");
+  EXPECT_FALSE(noteAccess(w.map, w.entry(0), 280).editable);
+  // Even a save that slips through (the editor was open during the sync) changes nothing.
+  EXPECT_FALSE(editLocalNote(w.map, w.map.entries[static_cast<size_t>(w.entryFor(0))], "oops"));
+  EXPECT_EQ(w.map.noteOf(w.entry(0)), "short note typed here");
+  EXPECT_FALSE(w.map.hasPushWork());
+  EXPECT_EQ(w.push().ops.size(), 0u);
+  w.reconcile();
+  w.push();
+  EXPECT_EQ(w.server[0].note, longNote);
+  EXPECT_EQ(w.map.noteOf(w.entry(0)), "short note typed here");
+  // Shortened on BookFusion: the two merge, and the device may edit again once that was sent.
+  w.server[0].note = "shortened there";
+  ++w.server[0].updated;
+  w.reconcile();
+  EXPECT_EQ(w.last.merged, 1u);
+  EXPECT_FALSE(w.entry(0).has(kFlagNoteConflict));
+  w.push();
+  EXPECT_EQ(w.server[0].note, "short note typed here\n[BookFusion] shortened there");
 }

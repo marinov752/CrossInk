@@ -86,6 +86,10 @@ inline constexpr uint16_t kFlagAwaitList = 1u << 11;
 // Paired: the base note is one this device sent (a create, or a PATCH BookFusion accepted). A pull that
 // replaces it with a note that does not contain it keeps a copy in the recovery file (interop F2).
 inline constexpr uint16_t kFlagNoteSent = 1u << 12;
+// Paired: BookFusion refused (4xx) the PATCH of the local note as it is now. The note stays on the device
+// and the agreed base stays as it was; it is not sent again until it is edited here or changes on
+// BookFusion (then the two are merged). Without this mark every delivery would repeat the refused PATCH.
+inline constexpr uint16_t kFlagNoteRejected = 1u << 13;
 
 // One row of the per-book mapping file. Fixed part; texts live in Map::texts.
 struct MapEntry {

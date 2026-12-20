@@ -264,14 +264,17 @@ NoteAccess noteAccess(const Map& map, const MapEntry& entry, const size_t maxEdi
       entry.state == PairState::Paired || entry.state == PairState::Creating || entry.state == PairState::LocalOnly;
   const std::string& note = map.noteOf(entry);
   access.editable = synced && !entry.has(kFlagNoteReadOnly) && !entry.has(kFlagLocalDeleted) &&
-                    note.find('\n') == std::string::npos && note.size() <= maxEditBytes;
+                    !entry.has(kFlagNoteConflict) && note.find('\n') == std::string::npos && note.size() <= maxEditBytes;
   return access;
 }
 
-void editLocalNote(Map& map, MapEntry& entry, const std::string& note) {
+bool editLocalNote(Map& map, MapEntry& entry, const std::string& note) {
+  // A merge that was too long: BookFusion holds the other note. Saving here would send this one over it.
+  if (entry.has(kFlagNoteConflict)) return false;
   map.setNote(entry, note);
-  entry.set(kFlagNoteConflict, false);  // a merge that was too long: the user settled it
+  entry.set(kFlagNoteRejected, false);  // a new text: BookFusion is asked again
   if (entry.state == PairState::LocalOnly) entry.reason = Reason::None;
+  return true;
 }
 
 bool Map::hasPushWork() const {
@@ -292,7 +295,7 @@ bool Map::hasPushWork() const {
         if (e.has(kFlagLocalDeleted)) return true;
         if (e.has(kFlagAwaitList)) break;  // R2: a PATCH BookFusion side-stepped waits for a list
         if (e.baseNote != kUnknown && !e.has(kFlagNoteConflict) && !e.has(kFlagNoteReadOnly) &&
-            localNoteHash(e) != e.baseNote) {
+            !e.has(kFlagNoteRejected) && localNoteHash(e) != e.baseNote) {
           return true;
         }
         if (e.has(kFlagColourSet) && e.baseColour != kUnknown && e.localColour != e.baseColour) return true;

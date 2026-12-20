@@ -63,15 +63,18 @@ class Map {
 // What the clipping list may do with the note of an entry (DESIGN-highlights 7.2). `editable`: the device
 // edits it: pairs a sync sends and clippings BookFusion does not have, but not a note BookFusion cut short, a
 // multi-line note (the keyboard has no line breaks), one longer than `maxEditBytes` (R5: the keyboard does
-// not scroll) or the note of a clipping being deleted. `deviceOnly`: BookFusion does not have this clipping
-// (not placed in this file, or refused), so its note stays on the device (R3).
+// not scroll), the note of a clipping being deleted, or a note in conflict (both sides edited it and the two
+// do not fit one note: BookFusion keeps its note and the device this one; an edit here would be sent over
+// the one on BookFusion). `deviceOnly`: BookFusion does not have this clipping (not placed in this file, or
+// refused), so its note stays on the device (R3).
 struct NoteAccess {
   bool editable = false;
   bool deviceOnly = false;
 };
 NoteAccess noteAccess(const Map& map, const MapEntry& entry, size_t maxEditBytes);
-// A note edited on the device. A clipping BookFusion did not take is tried again with it (R3).
-void editLocalNote(Map& map, MapEntry& entry, const std::string& note);
+// A note edited on the device. A clipping BookFusion did not take, or a note it refused, is tried again with
+// it (R3). False (nothing changed) for a note in conflict: it is settled on BookFusion.
+bool editLocalNote(Map& map, MapEntry& entry, const std::string& note);
 
 // One record of b<bookId>.rm (removal evidence), 16 bytes.
 struct Evidence {

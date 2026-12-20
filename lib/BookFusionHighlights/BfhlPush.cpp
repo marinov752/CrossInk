@@ -212,7 +212,7 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
       continue;
     }
     const bool noteDirty = e.baseNote != kUnknown && !e.has(kFlagNoteConflict) && !e.has(kFlagNoteReadOnly) &&
-                           map.localNoteHash(e) != e.baseNote;
+                           !e.has(kFlagNoteRejected) && map.localNoteHash(e) != e.baseNote;
     const bool colourDirty = e.has(kFlagColourSet) && e.baseColour != kUnknown && e.localColour != e.baseColour &&
                              (e.localColour <= 0xFFFFFF || e.localColour == kColourNone);
     if (!noteDirty && !colourDirty) continue;
@@ -335,6 +335,7 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
         e.set(kFlagFresh, true);
         map.dropPayload(e);
         e.set(kFlagAwaitList, false);
+        e.set(kFlagNoteRejected, false);
         if (op.result == OpResult::Created) {
           e.baseNote = op.sentNote == kUnknown ? 0 : op.sentNote;
           e.baseColour = op.sentColour;  // kUnknown when none was sent: learned from the next list
@@ -369,10 +370,11 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
           e.reason = Reason::Rejected;
           map.dropPayload(e);
         } else if (op.kind == OpKind::Patch) {
-          if (op.sentNote != kUnknown) {
-            e.baseNote = map.localNoteHash(e);
-            e.set(kFlagNoteSent, e.baseNote != 0);  // F2: kept in the recovery file if a pull replaces it
-          }
+          // The note BookFusion refused stays on the device and the base stays what both sides last agreed
+          // on: with the local note as the base, the next list would read the unchanged note on BookFusion
+          // as an edit there and pull it back over this one. The mark keeps the same text from being sent
+          // again (a note edited meanwhile is a new text and goes out).
+          if (op.sentNote != kUnknown && map.localNoteHash(e) == op.sentNote) e.set(kFlagNoteRejected, true);
           if (op.sentColour != kUnknown) e.baseColour = e.localColour;
         } else {
           e.set(kFlagLocalDeleted, false);

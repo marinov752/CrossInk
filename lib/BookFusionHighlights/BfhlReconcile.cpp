@@ -560,6 +560,7 @@ void Reconciler::mergeNotes(MapEntry& entry, const RemoteRec& remote, TextSource
   if (merged.size() <= kMaxTextBytes && !rt.noteCut) {
     map_->setNote(entry, merged);
     entry.set(kFlagNoteConflict, false);
+    entry.set(kFlagNoteRejected, false);  // a new text: sent
     ++stats.merged;
   } else {
     recoveries.push_back(RecoveryNote{remote.id, rt.note});
@@ -616,6 +617,8 @@ void Reconciler::pairEntry(MapEntry& entry, const RemoteRec& remote, TextSource&
       ++stats.notesPulled;
     }
   }
+  // A refused note that is the agreed one again (edited back, or the same on BookFusion) is settled.
+  if (entry.baseNote != kUnknown && map_->localNoteHash(entry) == entry.baseNote) entry.set(kFlagNoteRejected, false);
   // Colours: 3-way; a conflict goes to the remote side (cosmetic).
   const bool localColourEdit =
       entry.has(kFlagColourSet) && entry.baseColour != kUnknown && entry.localColour != entry.baseColour;
@@ -1164,6 +1167,7 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           e.set(kFlagSending, false);
           e.set(kFlagAwaitList, false);
           e.set(kFlagNoteSent, false);
+          e.set(kFlagNoteRejected, false);
           continue;
         }
         if (options_.askFirst && !options_.manual) {

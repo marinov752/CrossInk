@@ -110,6 +110,13 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- A note edit that BookFusion refuses is no longer undone. The next sync used to put the old note from BookFusion
+  back over the one typed on the device. The typed note now stays on the device; it is sent again when you change
+  it, and if the note changes on BookFusion as well the two are joined.
+- A long note written in a BookFusion app is no longer overwritten after a clash. When a note was changed on both
+  sides and the two texts do not fit one note, BookFusion keeps its note and the device keeps its own, shown as
+  "Note (edit it on BookFusion)". The device no longer offers to edit it, because that edit replaced the long note
+  on BookFusion. Shorten the note on BookFusion and the next sync joins the two.
 - A highlight is no longer deleted from BookFusion without a record that you deleted it on the device. A new
   highlight whose reply from BookFusion was lost, and whose clipping then went missing on the device without such
   a record (the book file was moved, or the record could not be written), was deleted on BookFusion at the next

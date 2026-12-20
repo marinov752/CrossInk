@@ -987,7 +987,9 @@ bool saveClippingNote(const ClippingNote& target, const std::string& note) {
   }
   hl::MapEntry& e = map.entries[static_cast<size_t>(index)];
   if (map.noteOf(e) == note) return true;
-  hl::editLocalNote(map, e, note);
+  // Checked again on the map as it is now: a sync that ran while the keyboard was open may have put the note
+  // in conflict (BookFusion holds a longer one) or made it read-only; saving would send this text over it.
+  if (!hl::noteAccess(map, e, kMaxEditableNoteBytes).editable || !hl::editLocalNote(map, e, note)) return false;
   // M3: a pull reconcile of this book that began before this edit drops its result (the next sync redoes it).
   ++map.header.generation;
   if (!hlsync::saveMap(target.bookId, map)) return false;
