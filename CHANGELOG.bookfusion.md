@@ -103,6 +103,43 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   rolled back by itself; the crash report screen and the SD recovery mode (hold Down while pressing Power) still
   work.
 
+### Security
+
+- BookFusion connections now check who the server is. The certificate must come from the certificate authority
+  BookFusion uses (Sectigo's root, or the USERTrust root that vouches for it), name `www.bookfusion.com` and be in
+  date. Before, the connection was encrypted but accepted any certificate, so a fake Wi-Fi hotspot could read the
+  sign-in and the notes. A connection that fails the check sends nothing: the sync fails like "server unreachable"
+  and the changes wait for the next sync. If BookFusion ever moves to another certificate authority, sync stops
+  until a firmware update brings the new one. This covers the sync, the highlight sync, the sign-in screens and the
+  BookFusion plugin's own requests. Not covered yet: a book download that a plugin page starts from the browser
+  during File Transfer. Not yet run on the device: the check uses the device's own TLS library, which was tested
+  against BookFusion's certificate chain on a computer only (`test/bookfusion_tls`). If every sync fails with
+  "server unreachable" after an update, build with `-DCROSSINK_BOOKFUSION_TLS_PINNING=0` and report it.
+- The memory check before a BookFusion connection now counts what the certificate check needs (about 28 KB more,
+  normally taken from the large memory). With too little memory the sync reports low memory instead of failing
+  half-way through the connection.
+- A sync needs the clock to be set (the certificate dates are checked against it). When the clock was never set,
+  the first request waits up to 8 seconds for the network time (never longer than the request itself may take, so
+  the delivery before sleep keeps its time limit); if none arrives, nothing is sent and the next sync tries again.
+  The wait counts as part of the request's time: a request that waited gets only the time that is left.
+- After the device was switched off, its clock continues from the time it was switched off. The first BookFusion
+  request then waits up to 3 seconds for the network time, so a certificate BookFusion renewed in the meantime is
+  not refused as "not valid yet". Without a time service the request is sent with the old clock.
+- File Transfer (the web file manager, WebDAV and plugin pages) no longer hands out a plugin's `token.json`, the
+  plain-text sign-in of the BookFusion plugin. Before, anyone on the same Wi-Fi could download it while File
+  Transfer was on. The plugin's sync and "Use BookFusion plugin sign-in" keep working. Known effect: the
+  plugin's page in File Transfer asks for that file to see whether it is signed in, so it now always shows "Not
+  signed in" (as it already did with the default settings); signing in again there is not needed.
+- All BookFusion folders on the card (`/.crosspoint/bookfusion`, `bookfusion-hl`, `bookfusion-recovery`) are closed
+  to File Transfer and to plugins, also with "Show hidden files" on. Before, only the sign-in file was; a device on
+  the same Wi-Fi could read note text or change the sync records. `bookfusion/sync.log` stays readable. Builds for
+  other devices (without BookFusion) keep protecting only the sign-in file, as before.
+- Sign out now also deletes the highlight sync records and the recovery file with note text. The confirmation says
+  that positions and notes not sent yet are removed from the device. If some files cannot be deleted, the Last
+  sync line says so (the sign-in itself is removed first in every case).
+- The recovery file (`bookfusion-recovery/removed-clippings.jsonl`) no longer grows without limit: at 256 KB it
+  becomes `removed-clippings.1.jsonl` (replacing the previous one) and a new file starts.
+
 ### Changed
 
 - Image descriptions inside books no longer shift the reading position used for sync. Page numbers and saved

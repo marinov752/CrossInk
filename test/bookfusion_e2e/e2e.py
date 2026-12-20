@@ -1694,6 +1694,9 @@ SCENARIOS = [s01_settings, s02_sign_in, s03_s04_jump_and_push, s05_sleep, s06_co
              s18_cut_off_sync, s19_stalled_jump, s20_resend_unsent,
              s21_sleep_with_stuck_job, s22_images_return]
 SCENARIOS += hl_scenarios.HL_SCENARIOS
+import sec_scenarios  # noqa: E402  (x01...: sign-out wipe, recovery cap, certificate and clock checks)
+
+SCENARIOS += sec_scenarios.SEC_SCENARIOS
 
 
 def main():

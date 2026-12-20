@@ -23,6 +23,9 @@
 #include <esp_sntp.h>
 #endif
 
+#if CROSSINK_BOOKFUSION
+#include <atomic>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -92,8 +95,18 @@ int64_t readFloor() { return 0; }
 void writeFloor(int64_t) {}
 #endif
 
+#if CROSSINK_BOOKFUSION
+// CrossInk fork: init() restored the clock from the floor and no network time has replaced it yet.
+std::atomic<bool> restoredUnconfirmed{false};
+#endif
+
 // SNTP sync callback (lwIP task context; Preferences/NVS is mutex-guarded).
-void onTimeSynced(struct timeval*) { note(); }
+void onTimeSynced(struct timeval*) {
+#if CROSSINK_BOOKFUSION
+  restoredUnconfirmed.store(false);
+#endif
+  note();
+}
 
 #ifndef SIMULATOR
 esp_err_t clearDnsCache(void*) {
@@ -145,6 +158,9 @@ void init() {
     settimeofday(&tv, nullptr);
 #endif
     LOG_DBG("TIME", "Clock restored to persisted floor");
+#if CROSSINK_BOOKFUSION
+    restoredUnconfirmed.store(true);
+#endif
   }
 }
 
@@ -227,6 +243,10 @@ bool syncNow(const uint32_t timeoutMs) {
   return synced;
 #endif
 }
+
+#if CROSSINK_BOOKFUSION
+bool restoredClockUnconfirmed() { return restoredUnconfirmed.load(); }
+#endif
 
 int64_t trustedNow() {
   const int64_t now = static_cast<int64_t>(time(nullptr));

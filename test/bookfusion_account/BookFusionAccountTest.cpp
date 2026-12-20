@@ -222,6 +222,69 @@ TEST_F(BookFusionAccountTest, WipeWithoutStateDirSucceedsAndFailureIsReported) {
   EXPECT_FALSE(store().isSignedIn());
 }
 
+// Sign-out leaves no note text behind: the highlight maps (notes, unsent changes) and the recovery file go
+// with the per-book states. Look-alike folders stay.
+TEST_F(BookFusionAccountTest, SignOutWipesHighlightMapsAndRecoveryFile) {
+  ASSERT_TRUE(store().signIn(TOKEN, 100042, "reader42"));
+  Storage.put("/.crosspoint/bookfusion-hl/b10000001.map", "map");
+  Storage.put("/.crosspoint/bookfusion-hl/pending.bin", "pending");
+  Storage.put("/.crosspoint/bookfusion-hl/lists/b10000001.json", "[]");
+  Storage.put("/.crosspoint/bookfusion-recovery/removed-clippings.jsonl", "{\"note\":\"synthetic note\"}\n");
+  Storage.put("/.crosspoint/bookfusion-recovery/removed-clippings.1.jsonl", "{}\n");
+  Storage.put("/.crosspoint/bookfusion-hlx/keep.map", "keep");
+  Storage.put("/.crosspoint/clippings/keep.bin", "keep");
+
+  ASSERT_TRUE(store().signOut("Sign-out incomplete", 7));
+  EXPECT_FALSE(Storage.exists(BookFusionStore::HIGHLIGHT_DIR));
+  EXPECT_FALSE(Storage.exists(BookFusionStore::RECOVERY_DIR));
+  EXPECT_FALSE(Storage.hasFile("/.crosspoint/bookfusion-hl/lists/b10000001.json"));
+  EXPECT_FALSE(Storage.hasFile("/.crosspoint/bookfusion-recovery/removed-clippings.jsonl"));
+  EXPECT_TRUE(Storage.hasFile("/.crosspoint/bookfusion-hlx/keep.map"));
+  EXPECT_TRUE(Storage.hasFile("/.crosspoint/clippings/keep.bin"));  // the user's clippings are not BookFusion's
+  // A clean sign-out reports nothing.
+  EXPECT_EQ(store().getLastStatus(), "");
+  EXPECT_EQ(store().getLastStatusEpoch(), 0u);
+}
+
+TEST_F(BookFusionAccountTest, WipeHighlightDataWithoutFoldersSucceeds) {
+  EXPECT_TRUE(BookFusionStore::wipeHighlightData());
+  Storage.put("/.crosspoint/bookfusion-recovery/removed-clippings.jsonl", "{}\n");
+  EXPECT_TRUE(BookFusionStore::wipeHighlightData());  // only one of the two exists
+  EXPECT_FALSE(Storage.exists(BookFusionStore::RECOVERY_DIR));
+}
+
+// A wipe that fails is shown to the user (Settings > BookFusion > Last sync), the token is gone anyway, and
+// the folders that can be deleted are deleted.
+TEST_F(BookFusionAccountTest, FailedSignOutWipeIsReportedInTheStatus) {
+  ASSERT_TRUE(store().signIn(TOKEN, 100042, "reader42"));
+  store().setLastStatus("Synced", 5);
+  Storage.put("/.crosspoint/bookfusion/book_10000001.json", "{}");
+  Storage.put("/.crosspoint/bookfusion-hl/b10000001.map", "map");
+  Storage.put("/.crosspoint/bookfusion-recovery/removed-clippings.jsonl", "{}\n");
+  Storage.failRemoveDirOf = BookFusionStore::HIGHLIGHT_DIR;
+
+  EXPECT_FALSE(store().signOut("Sign-out incomplete", 7));
+  EXPECT_FALSE(store().isSignedIn());
+  EXPECT_EQ(store().getLastStatus(), "Sign-out incomplete");
+  EXPECT_EQ(store().getLastStatusEpoch(), 7u);
+  EXPECT_TRUE(Storage.hasFile("/.crosspoint/bookfusion-hl/b10000001.map"));  // the one that failed
+  EXPECT_FALSE(Storage.exists(BookFusionStore::STATE_DIR));                   // the others still went
+  EXPECT_FALSE(Storage.exists(BookFusionStore::RECOVERY_DIR));
+
+  reload();
+  EXPECT_FALSE(store().isSignedIn());
+  EXPECT_EQ(Storage.get(STORE_PATH).find("token_obf"), std::string::npos);
+  EXPECT_EQ(store().getLastStatus(), "Sign-out incomplete");  // survives a restart
+
+  // Without a status text the caller only gets the result.
+  Storage.failRemoveDirOf.clear();
+  ASSERT_TRUE(store().signIn(TOKEN, 100042, "reader42"));
+  Storage.failRemoveDir = true;
+  Storage.put("/.crosspoint/bookfusion/book_10000001.json", "{}");
+  EXPECT_FALSE(store().signOut());
+  EXPECT_EQ(store().getLastStatus(), "");
+}
+
 TEST_F(BookFusionAccountTest, SigningIntoAnotherAccountWipesBookStates) {
   ASSERT_TRUE(store().signIn(TOKEN, 100042, "reader42"));
   Storage.put("/.crosspoint/bookfusion/book_1.json", "{}");

@@ -10,7 +10,7 @@
 //  - worker (runNet): the search download to the book's list file, the list scan and the POST / PATCH /
 //    DELETE requests. The list file is the only SD access of the worker.
 //
-// State (not wiped on sign-out, M9): /.crosspoint/bookfusion-hl/b<bookId>.map (atomic, SyncFiles),
+// State (deleted on sign-out): /.crosspoint/bookfusion-hl/b<bookId>.map (atomic, SyncFiles),
 // b<bookId>.rm (deletion evidence), b<bookId>.lst (search reply), pending.bin (books with push work).
 // A map that cannot be read is never replaced by an empty one: a damaged file is kept aside as
 // b<bookId>.map.bad (.bad1 ...), one written by a later firmware stays in place and the book's highlights
@@ -48,6 +48,11 @@ namespace hlsync {
 inline constexpr char kDir[] = "/.crosspoint/bookfusion-hl";
 inline constexpr char kRecoveryDir[] = "/.crosspoint/bookfusion-recovery";
 inline constexpr char kRecoveryFile[] = "/.crosspoint/bookfusion-recovery/removed-clippings.jsonl";
+// The recovery file holds note and clipping text in plain form, so it does not grow without limit: a file
+// that would pass kRecoveryMaxBytes becomes the one older generation (replacing the previous one) and a new
+// file starts. At most about twice this much text stays on the card.
+inline constexpr char kRecoveryOldFile[] = "/.crosspoint/bookfusion-recovery/removed-clippings.1.jsonl";
+inline constexpr size_t kRecoveryMaxBytes = 256 * 1024;
 inline constexpr size_t kMaxNetBooks = 2;
 inline constexpr size_t kMaxListBytes = 6 * 1024 * 1024;
 // Time the outbox refresh may spend on chapter passes (design 4.7; a pass already started finishes).

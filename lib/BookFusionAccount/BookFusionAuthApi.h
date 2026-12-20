@@ -76,7 +76,8 @@ bool buildDeviceStartBody(const char* clientId, std::string& out);
 // Parses the device-start response. Requires a 2xx status, non-empty
 // device_code/user_code within bounds, and a verification_uri on the
 // BookFusion origin (https://www.bookfusion.com/ or https://bookfusion.com/):
-// TLS is not certificate-verified, so a QR pointing anywhere else is refused.
+// a QR pointing anywhere else is refused (the connection itself is certificate-checked,
+// lib/BookFusionSync/BookFusionTrust.h; this is a second line of defence).
 // An untrusted verification_uri_complete is dropped (QR falls back to the
 // plain URI). On failure `out` is reset and false is returned.
 bool parseDeviceStart(int httpStatus, const char* body, size_t length, DeviceAuthStart& out);

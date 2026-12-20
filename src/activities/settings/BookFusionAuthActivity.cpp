@@ -18,6 +18,7 @@
 
 #include "MappedInputManager.h"
 #include "SdCardFontSystem.h"
+#include "bookfusion/BookFusionNet.h"
 #include "components/CatalogScreens.h"
 #include "components/TouchHeaderBackButton.h"
 #include "components/UITheme.h"
@@ -30,10 +31,6 @@ namespace {
 constexpr const char* TAG = "BFAUTH";
 // Each account call is small; a dead connection should not hold the screen.
 constexpr uint32_t HTTP_TIMEOUT_MS = 10000;
-// TLS handshake floor, same values as KOReaderSyncClient's MIN_FREE_HEAP_FOR_TLS
-// and MIN_MAX_ALLOC_HEAP_FOR_TLS.
-constexpr uint32_t MIN_FREE_HEAP = 35000;
-constexpr uint32_t MIN_MAX_ALLOC = 20000;
 // send() result when the heap is below the TLS floor (pluginhttp uses -1); the
 // parsers turn it into PollOutcome/ProfileOutcome::LowMemory.
 constexpr int LOW_MEMORY = bookfusion::STATUS_LOW_MEMORY;
@@ -180,7 +177,8 @@ bool BookFusionAuthActivity::pollAbortInput() {
 
 int BookFusionAuthActivity::send(const char* path, const char* method, const std::string& body, const bool withToken,
                                  String& out) {
-  if (ESP.getFreeHeap() < MIN_FREE_HEAP || ESP.getMaxAllocHeap() < MIN_MAX_ALLOC) {
+  // The sync's heap check: the TLS floor plus what the certificate check needs.
+  if (!bookfusion::net::heapAllowsTls()) {
     LOG_ERR(TAG, "Low heap for TLS (%u free, %u max block)", static_cast<unsigned>(ESP.getFreeHeap()),
             static_cast<unsigned>(ESP.getMaxAllocHeap()));
     return LOW_MEMORY;

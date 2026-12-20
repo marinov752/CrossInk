@@ -368,6 +368,10 @@ String normalizeWebPath(const String& inputPath) {
 
 bool isProtectedPath(const String& path) {
   if (protectedpaths::isSensitivePath(path.c_str())) return true;
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: a plugin's plain-text sign-in token never leaves over the network.
+  if (protectedpaths::isPluginTokenFile(path.c_str())) return true;
+#endif
   // Hidden/system items stay out of the default file-manager view. Enabling
   // Show Hidden Files intentionally makes them fully manageable.
   if (SETTINGS.showHiddenFiles) return false;

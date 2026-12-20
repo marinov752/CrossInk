@@ -46,12 +46,14 @@ add_executable(BookFusionSyncTest
   BookFusionBookStateTest.cpp
   BookFusionSidecarTest.cpp
   BookFusionPageSearchTest.cpp
+  BookFusionTrustTest.cpp
   ${BF_LIB}/BookFusionApi.cpp
   ${BF_LIB}/BookFusionBookState.cpp
   ${BF_LIB}/BookFusionJson.cpp
   ${BF_LIB}/BookFusionSidecar.cpp
   ${BF_LIB}/BookFusionSyncPolicy.cpp
   ${BF_LIB}/BookFusionTitleMatch.cpp
+  ${BF_LIB}/BookFusionTrust.cpp
   ${REPO_ROOT}/lib/Serialization/PersistableStore.cpp
   ${REPO_ROOT}/lib/Serialization/AtomicFile.cpp
   ${REPO_ROOT}/lib/Utf8/Utf8.cpp
@@ -83,4 +85,7 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME BookFusionFixturePrivacy
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/privacy_fixture_check.py ${REPO_ROOT})
+  # Guard: the certificate authorities pinned for www.bookfusion.com are the reviewed roots (openssl CLI, no network).
+  add_test(NAME BookFusionTrustPins
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/trust_pins_check.py ${REPO_ROOT})
 endif()

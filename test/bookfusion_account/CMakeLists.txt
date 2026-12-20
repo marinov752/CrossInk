@@ -46,3 +46,30 @@ target_compile_options(BookFusionAccountTest PRIVATE
 target_link_options(BookFusionAccountTest PRIVATE -fsanitize=address,undefined)
 target_link_libraries(BookFusionAccountTest PRIVATE GTest::gtest_main ArduinoJson)
 gtest_discover_tests(BookFusionAccountTest)
+
+# What a network client may not reach of BookFusion's files (src/network/ProtectedPaths.h, header only).
+# SIMULATOR_DEVICE_X4_PRO=1 makes BookFusionConfig.h set CROSSINK_BOOKFUSION, as the X4 Pro builds do.
+add_executable(BookFusionProtectedPathsTest BookFusionProtectedPathsTest.cpp)
+target_include_directories(BookFusionProtectedPathsTest PRIVATE ${REPO_ROOT}/src)
+target_compile_definitions(BookFusionProtectedPathsTest PRIVATE SIMULATOR_DEVICE_X4_PRO=1)
+target_compile_options(BookFusionProtectedPathsTest PRIVATE
+  -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+target_link_options(BookFusionProtectedPathsTest PRIVATE -fsanitize=address,undefined)
+target_link_libraries(BookFusionProtectedPathsTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(BookFusionProtectedPathsTest)
+
+# The same header as other targets build it (no X4 Pro macro, CROSSINK_BOOKFUSION 0): upstream's entries only.
+add_executable(BookFusionProtectedPathsUpstreamTest BookFusionProtectedPathsUpstreamTest.cpp)
+target_include_directories(BookFusionProtectedPathsUpstreamTest PRIVATE ${REPO_ROOT}/src)
+target_compile_options(BookFusionProtectedPathsUpstreamTest PRIVATE
+  -Wall -Wextra -Werror -UNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+target_link_options(BookFusionProtectedPathsUpstreamTest PRIVATE -fsanitize=address,undefined)
+target_link_libraries(BookFusionProtectedPathsUpstreamTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(BookFusionProtectedPathsUpstreamTest)
+
+# The servers still call those checks (source guard: no test here runs the File Transfer servers).
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME BookFusionProtectedPathsWiring
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/protected_wiring_check.py ${REPO_ROOT})
+endif()

@@ -45,6 +45,11 @@ class BookFusionStore : public PersistableStore<BookFusionStore> {
   static constexpr const char* DEFAULT_CLIENT_ID = "koreader";
   // Per-book sync state lives below this directory; sign-out deletes it.
   static constexpr const char* STATE_DIR = "/.crosspoint/bookfusion";
+  // Highlight maps (pairings, notes, the queue of unsent changes) and the recovery file with the text of
+  // removed clippings and replaced notes (src/bookfusion/BookFusionHighlights.h: hlsync::kDir and
+  // hlsync::kRecoveryDir, kept equal by a static_assert in BookFusionSettingsActivity.cpp). Sign-out deletes both.
+  static constexpr const char* HIGHLIGHT_DIR = "/.crosspoint/bookfusion-hl";
+  static constexpr const char* RECOVERY_DIR = "/.crosspoint/bookfusion-recovery";
 
   static const char* getFilePath() { return "/.crosspoint/bookfusion.json"; }
   void toJson(JsonDocument& doc) const;
@@ -90,11 +95,17 @@ class BookFusionStore : public PersistableStore<BookFusionStore> {
   // memory only; logged).
   bool signIn(const std::string& newToken, int64_t newAccountId, const char* newUsername);
   // Forgets the token, account id, username, relink flag and last status,
-  // keeps the options, saves, and deletes STATE_DIR. Returns false when the
-  // save or the wipe failed (logged); memory is cleared either way.
-  bool signOut();
+  // keeps the options, saves, and deletes STATE_DIR, HIGHLIGHT_DIR and
+  // RECOVERY_DIR (every one is tried, whatever the others did). Returns false
+  // when the save or a wipe failed (logged); memory is cleared either way.
+  // After a failure `incompleteStatus` (translated text, may be null) becomes
+  // the last status with `epoch`, so Settings > BookFusion shows that files
+  // were left on the card; it is saved when the card takes it.
+  bool signOut(const char* incompleteStatus = nullptr, uint32_t epoch = 0);
   // Recursively deletes STATE_DIR. True when it is gone (or never existed).
   static bool wipeBookStates();
+  // Recursively deletes HIGHLIGHT_DIR and RECOVERY_DIR. True when both are gone.
+  static bool wipeHighlightData();
 
   // --- options -----------------------------------------------------------------
   // Both default to Automatic (the user asked for seamless sync). Out-of-range

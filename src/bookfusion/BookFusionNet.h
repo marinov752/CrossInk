@@ -27,7 +27,7 @@ namespace net {
 inline constexpr uint32_t kHttpTimeoutMs = 8000;
 inline constexpr uint32_t kWifiConnectMs = 6000;
 // TLS handshake floor, same values as KOReaderSyncClient's MIN_FREE_HEAP_FOR_TLS
-// and MIN_MAX_ALLOC_HEAP_FOR_TLS (BookFusionAuthActivity mirrors them too).
+// and MIN_MAX_ALLOC_HEAP_FOR_TLS (BookFusionAuthActivity asks heapAllowsTls()).
 inline constexpr uint32_t kMinFreeHeapForTls = 35000;
 inline constexpr uint32_t kMinMaxAllocForTls = 20000;
 // The Wi-Fi driver config of a radio session on the X4 Pro (see RadioSession):
@@ -54,7 +54,9 @@ void noteMinimum(HeapSample& min, const HeapSample& now);
 // radio session on the X4 Pro, whose malloc() prefers PSRAM, TLS takes its
 // memory from PSRAM instead: then PSRAM must meet the floor, and internal RAM
 // the floor less the static TX buffers the session holds there (so a heap state
-// that met the floor with Arduino's dynamic TX buffers still does).
+// that met the floor with Arduino's dynamic TX buffers still does). The
+// certificate check of a pinned connection needs tls::kVerifyHeapBytes more, in
+// internal RAM above the floor or in PSRAM (trust::heapAllowsTls()).
 bool heapAllowsTls();
 
 // One BookFusion API request: Accept, Content-Type (with a body) and
