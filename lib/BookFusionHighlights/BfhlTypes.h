@@ -26,6 +26,9 @@ inline constexpr uint8_t kPlacerVersion = 2;  // bump when placement rules chang
 inline constexpr size_t kMaxQueriesPerPass = 64;
 inline constexpr uint16_t kMaxPassesPerReconcile = 120;  // the rest of the work waits for the next sync
 inline constexpr size_t kMaxTitleBytes = 47;
+// Complete lists in a row that are "suspicious" in the same way (the same number of paired highlights
+// missing) before the device asks whether they were deleted on BookFusion (a manual sync then removes them).
+inline constexpr uint8_t kSuspiciousAskLists = 3;
 
 // Colours: 0x00RRGGBB for "#rrggbb", or one of these.
 inline constexpr uint32_t kColourNone = 0x01000000;    // no colour (absent, null or "")

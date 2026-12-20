@@ -565,17 +565,145 @@ TEST(BfhlSync, SuspiciousListsRemoveNothing) {
   w.reconcile();
   const auto saved = w.server;
   w.server.clear();
-  for (int i = 0; i < 4; ++i) {
+  // S6: a manual sync does not override a suspicious list (an empty or cut list is not a user's decision):
+  // neither the first lists, manual or not, nor any number of automatic ones remove anything.
+  w.reconcile();
+  EXPECT_TRUE(w.last.suspicious);
+  EXPECT_EQ(w.last.removed, 0u);
+  w.reconcile(true, /*manual=*/true);
+  EXPECT_TRUE(w.last.suspicious);
+  EXPECT_EQ(w.last.removed, 0u);
+  EXPECT_EQ(w.last.deferred, 0u);
+  for (int i = 0; i < 6; ++i) {
     w.reconcile();
     EXPECT_TRUE(w.last.suspicious);
     EXPECT_EQ(w.last.removed, 0u);
   }
   EXPECT_EQ(w.local.size(), 3u);
-  // S6: a manual sync does not override it either (an empty or cut list is not a user's decision).
-  w.reconcile(true, /*manual=*/true);
-  EXPECT_TRUE(w.last.suspicious);
-  EXPECT_EQ(w.last.removed, 0u);
+  // The list was wrong after all: everything is as before.
+  w.server = saved;
+  w.reconcile();
+  EXPECT_FALSE(w.last.suspicious);
+  EXPECT_EQ(w.last.imported, 0u);
   EXPECT_EQ(w.local.size(), 3u);
+  EXPECT_EQ(w.map.header.suspiciousStreak, 0u);
+}
+
+// B-M6: every highlight of the book was deleted in a BookFusion app. The list is "suspicious" each time, so
+// before nothing was ever removed. The third identical list asks once; a manual sync after it removes them.
+TEST(BfhlSync, TheSameSuspiciousListAsksOnceThenAManualSyncRemoves) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "kept note", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.server.push_back(RemoteH{3, 0, 20, 25, "jumps", "", ""});
+  w.reconcile();
+  w.server.clear();
+  w.reconcile();
+  EXPECT_EQ(w.last.deferred, 0u);
+  w.reconcile();
+  EXPECT_EQ(w.last.deferred, 0u);
+  w.reconcile();  // the third identical list: the question ("deleted there, sync now to remove: 3")
+  EXPECT_TRUE(w.last.suspicious);
+  EXPECT_EQ(w.last.deferred, 3u);
+  EXPECT_EQ(w.last.removed, 0u);
+  w.reconcile();  // asked once: later automatic syncs stay quiet and still remove nothing
+  EXPECT_TRUE(w.last.suspicious);
+  EXPECT_EQ(w.last.deferred, 0u);
+  EXPECT_EQ(w.last.removed, 0u);
+  ASSERT_EQ(w.local.size(), 3u);
+  w.reconcile(true, /*manual=*/true);  // the answer
+  EXPECT_FALSE(w.last.suspicious);
+  EXPECT_EQ(w.last.removed, 3u);
+  EXPECT_TRUE(w.local.empty());
+  EXPECT_EQ(w.map.header.suspiciousStreak, 0u);
+  EXPECT_FALSE(w.map.hasPushWork());  // removed here only: nothing is sent to BookFusion
+  w.reconcile();
+  EXPECT_FALSE(w.last.suspicious);
+  EXPECT_EQ(w.last.removed, 0u);
+}
+
+// B-M6 (B-M8 of the task list): the book's only highlight, deleted on the phone.
+TEST(BfhlSync, TheOnlyHighlightDeletedOnBookFusionCanBeRemoved) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 1u);
+  w.server.clear();
+  for (int i = 0; i < 2; ++i) {
+    w.reconcile(true, /*manual=*/true);  // manual syncs count as lists but do not answer before the question
+    EXPECT_EQ(w.last.removed, 0u);
+    EXPECT_EQ(w.last.deferred, 0u);
+  }
+  w.reconcile(true, /*manual=*/true);  // the third list is the question, also on a manual sync
+  EXPECT_EQ(w.last.deferred, 1u);
+  EXPECT_EQ(w.last.removed, 0u);
+  ASSERT_EQ(w.local.size(), 1u);
+  w.reconcile(true, /*manual=*/true);
+  EXPECT_EQ(w.last.removed, 1u);
+  EXPECT_TRUE(w.local.empty());
+}
+
+// B-M6: only lists that agree count. A different number missing, or a good list in between, starts over.
+TEST(BfhlSync, SuspiciousListsThatDisagreeNeverAsk) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.server.push_back(RemoteH{2, 0, 35, 43, "lazy dog", "", ""});
+  w.server.push_back(RemoteH{3, 0, 20, 25, "jumps", "", ""});
+  w.server.push_back(RemoteH{4, 0, 47, 54, "One cat", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 4u);
+  const auto saved = w.server;
+  for (int round = 0; round < 3; ++round) {
+    w.server.clear();  // 4 missing
+    w.reconcile();
+    w.reconcile();
+    EXPECT_EQ(w.last.deferred, 0u);
+    w.server = saved;  // a good list: the count starts over
+    w.reconcile();
+    EXPECT_FALSE(w.last.suspicious);
+    EXPECT_EQ(w.map.header.suspiciousStreak, 0u);
+  }
+  w.server.clear();
+  w.reconcile();
+  w.reconcile();
+  EXPECT_EQ(w.map.header.suspiciousStreak, 2u);
+  // A different suspicious list (an empty one that still counts 4, then one PDF-only list with none of ours):
+  // the number missing is the same here, so make it differ by pairing one more highlight first.
+  w.server = saved;
+  w.server.push_back(RemoteH{5, 1, 4, 10, "Second", "", ""});
+  w.reconcile();
+  ASSERT_EQ(w.local.size(), 5u);
+  w.server.clear();  // 5 missing now
+  w.reconcile();
+  EXPECT_EQ(w.map.header.suspiciousStreak, 1u);
+  w.reconcile(true, /*manual=*/true);
+  EXPECT_EQ(w.last.removed, 0u);
+  EXPECT_EQ(w.local.size(), 5u);
+}
+
+// B-M6: a note typed here on a highlight that was deleted there is never lost to the removal: the edit wins
+// and the highlight is created again with it (before, such a note was never sent at all).
+TEST(BfhlSync, ANoteTypedOnAHighlightDeletedThereSurvivesTheConfirmedRemoval) {
+  World w;
+  w.server.push_back(RemoteH{1, 0, 4, 15, "quick brown", "", ""});
+  w.reconcile();
+  w.server.clear();
+  w.setLocalNote(0, "typed after it was deleted there");
+  for (int i = 0; i < 3; ++i) {
+    w.reconcile();
+    w.push();
+  }
+  EXPECT_TRUE(w.server.empty());  // nothing went out so far: the old behaviour for good
+  w.reconcile(true, /*manual=*/true);
+  EXPECT_EQ(w.last.removed, 0u);
+  ASSERT_EQ(w.local.size(), 1u);
+  EXPECT_TRUE(w.recoveries.empty());
+  w.reconcile(false);  // anchors the create
+  w.push();
+  ASSERT_EQ(w.server.size(), 1u);
+  EXPECT_EQ(w.server[0].quote, "quick brown");
+  EXPECT_EQ(w.server[0].note, "typed after it was deleted there");
+  EXPECT_EQ(w.local.size(), 1u);
 }
 
 TEST(BfhlSync, AskFirstDefersRemoteDeletionsToAManualSync) {

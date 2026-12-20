@@ -150,6 +150,13 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   like a partial list or a lost connection. The limits are 2000 highlights per book and a 6 MB reply. BookFusion
   sends a book's whole list in one reply and has no second page, so the device does not ask for more: imports and
   note changes from the part it read still apply, and nothing is created or deleted for that book.
+- Deleting a book's only highlight (or all of them) in a BookFusion app now reaches the device. A list in which
+  every synced highlight of the book is missing looks like a faulty reply, so nothing was removed, however often
+  it came back, and a note typed on such a highlight was never sent. The device still removes nothing on its own.
+  After the third list in a row that says the same, it asks once on the status line ("BookFusion: deleted there,
+  sync now to remove: N"). A manual sync after that removes those clippings, with a copy in the recovery file
+  first, as long as the list still says the same. A highlight with a note typed on the device is not removed: it
+  is created on BookFusion again with that note. A list that differs, or a normal one, starts the count over.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

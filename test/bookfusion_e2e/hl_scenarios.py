@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h15).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h16).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -1087,6 +1087,59 @@ def h15_list_too_large(ctx):
     return res
 
 
+# ---- h16 -----------------------------------------------------------------------------------------------
+
+def h16_only_highlight_deleted(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h16", "The book's only highlight is deleted on BookFusion: the empty lists remove nothing, the "
+                        "third one asks ('deleted there, sync now to remove: 1'), a manual sync then removes the "
+                        "clipping with a recovery line")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    item = remote_item(9901, 2, ch[2], span(ch[2], "Para 2.25: ", 3, 7), note="note of the only one")
+    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}  # short power press: BookFusion sync now
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base = b.make_sd("h16a-import", open_book=True, settings=settings)
+    code, log, reqs, _ = b.run_sim(base, routes(position, [item]), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(len(clips(base)) == 1, "setup: the highlight is imported", str(len(clips(base))))
+
+    for n in (1, 2, 3, 4):
+        nxt = b.clone_sd(base, "h16b-empty-list-%d" % n, open_book=True)
+        b.wait_pull_rate_limit(nxt)
+        code, log, reqs, _ = b.run_sim(nxt, routes(position, []), ["6000:BACK", "12000:QUIT"],
+                                       shots=[(2500, "toast")])
+        common(res, log, reqs, code)
+        base = nxt
+        pulls = [l for l in hl_lines(base) if "hl:pull" in l]
+        res.note("list %d sync.log: %s" % (n, pulls[-1] if pulls else "-"))
+        m = bfhl.read_map(base, 101)
+        status = store_doc(base).get("lastStatus", "")
+        res.ok(len(clips(base)) == 1 and not bfhl.read_recovery(base) and not writes(hreqs(base)),
+               "empty list %d (automatic): nothing removed, nothing sent" % n,
+               "%d clippings, streak %s" % (len(clips(base)), m and m.get("suspiciousStreak")))
+        if n == 3:
+            res.ok("sync now to remove: 1" in status and bool(pulls) and " d1 " in pulls[-1],
+                   "the third identical list asks on the status line and counts d1", "%r; %s" % (
+                       status, pulls[-1] if pulls else "-"))
+            res.note("look at: %s/shots/toast.png" % base)
+        elif n < 3:
+            res.ok("sync now to remove" not in status, "list %d does not ask yet" % n, repr(status))
+
+    last = b.clone_sd(base, "h16c-manual", open_book=True)
+    code, log, reqs, _ = b.run_sim(last, routes(position, []), ["3000:POWER", "10000:QUIT"],
+                                   shots=[(4200, "toast")])
+    common(res, log, reqs, code)
+    note_reqs(res, last, "manual")
+    res.ok(len(clips(last)) == 0, "the manual sync removes the clipping", str(len(clips(last))))
+    line = next((x for x in bfhl.read_recovery(last) if x.get("highlight_id") == 9901), None)
+    res.ok(line is not None and line.get("text") == item["quote_text"] and
+           line.get("note") == "note of the only one",
+           "the recovery file has its text and note", json.dumps(bfhl.read_recovery(last), ensure_ascii=False))
+    res.ok(not writes(hreqs(last)), "nothing is sent to BookFusion for it", str(hsummary(writes(hreqs(last)))))
+    no_text_leak(res, last, log, [item["quote_text"], "note of the only one"])
+    return res
+
+
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
                 h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
-                h13_unreadable_map, h14_oversize, h15_list_too_large]
+                h13_unreadable_map, h14_oversize, h15_list_too_large, h16_only_highlight_deleted]

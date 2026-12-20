@@ -1153,12 +1153,37 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
     const bool suspicious = (listCount == 0 && eligible >= 1) || (eligible >= 3 && missing == eligible) ||
                             (missing >= 5 && 2u * missing > eligible);
     MapHeader& h = map.header;
+    // B-M6: the user's answer to the question below: a manual sync after the question was put, with the list
+    // still saying the same.
+    bool confirmed = false;
     if (suspicious) {
       // R3/S6: a suspicious list removes nothing and does not count towards a removal, manual sync or not.
-      stats.suspicious = true;
-      if (h.suspiciousStreak < UINT8_MAX) ++h.suspiciousStreak;
+      // But a list that keeps saying the same may simply be true (the book's only highlight, or all of
+      // them, deleted in a BookFusion app), and then these highlights would stay here for good and a note
+      // typed on one would never be sent. So the lists are counted while they agree (the same number
+      // missing); the kSuspiciousAskLists-th one puts the question once ("deleted there, sync now to
+      // remove: N", as Ask first does), and a manual sync after that, with the list unchanged, applies the
+      // deletions like any other (recovery line first; a note edited here wins and is created again).
+      const bool same = h.suspiciousStreak > 0 && h.suspiciousMissing == missing;
+      h.suspiciousStreak = same ? static_cast<uint8_t>(h.suspiciousStreak < UINT8_MAX ? h.suspiciousStreak + 1 : UINT8_MAX)
+                                : uint8_t{1};
       h.suspiciousMissing = missing;
-      LOG_INF("BFH", "Reconcile: suspicious list (mapped=%u missing=%u), nothing removed", eligible, missing);
+      confirmed = options_.manual && h.suspiciousStreak > kSuspiciousAskLists;
+      if (confirmed) {
+        candidates = absent;
+        h.suspiciousStreak = 0;
+        h.suspiciousMissing = 0;
+        LOG_INF("BFH", "Reconcile: the same list again and a manual sync (mapped=%u missing=%u): removals applied",
+                eligible, missing);
+      } else {
+        stats.suspicious = true;
+        if (h.suspiciousStreak == kSuspiciousAskLists) {
+          for (const size_t i : absent) map.entries[i].set(kFlagRemovalDeferred, true);
+          stats.deferred = static_cast<uint16_t>(stats.deferred + absent.size());
+        }
+        LOG_INF("BFH", "Reconcile: suspicious list %u (mapped=%u missing=%u), nothing removed", h.suspiciousStreak,
+                eligible, missing);
+      }
     } else {
       h.suspiciousStreak = 0;
       h.suspiciousMissing = 0;
@@ -1167,6 +1192,8 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
         if (e.missCount < UINT8_MAX) ++e.missCount;
         if (e.missCount >= 2) candidates.push_back(i);
       }
+    }
+    if (!suspicious || confirmed) {
       for (const size_t i : candidates) {
         MapEntry& e = map.entries[i];
         const int l = localIndex(e.localFp);
