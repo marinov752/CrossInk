@@ -32,6 +32,10 @@ SectionTestItem testItem;
 bool Epub::readItemContentsToStream(const std::string&, Print& out, size_t, bool) const {
   if (!testItem.enabled) return false;
   ++testItem.extractions;
+  if (testItem.failExtractions > 0) {
+    --testItem.failExtractions;
+    return false;
+  }
   std::vector<uint8_t> bytes = testItem.bytes;
   // A write the card loses: one 512-byte block reads back as other data.
   if (testItem.corruptWrites > 0 && bytes.size() >= 1024) {
@@ -54,18 +58,21 @@ void Hyphenator::setPreferredLanguage(const std::string&) {}
 
 ChapterHtmlSlimParser::~ChapterHtmlSlimParser() = default;
 bool ChapterHtmlSlimParser::prewarmSectionAdvanceStep() { return false; }
-// With testItem enabled the parser reads its input: one page, and the markup "breaks off"
-// when the input differs from the EPUB's bytes or the EPUB itself is marked malformed.
+// With testItem enabled the parser reads its input: testItem.pages pages, one per step, and the
+// markup "breaks off" at the end when the input differs from the EPUB's bytes or the EPUB itself
+// is marked malformed.
 bool ChapterHtmlSlimParser::beginParse() {
   if (!testItem.enabled) return false;
   ++testItem.parses;
+  testItem.stepsInParse = 0;
   malformedMarkupTruncated = false;
   return Storage.exists(filepath.c_str());
 }
 ChapterHtmlSlimParser::ParseStatus ChapterHtmlSlimParser::parseStep() {
   if (!testItem.enabled) return ParseStatus::Error;
-  malformedMarkupTruncated = testItem.malformed || Storage.bytes(filepath) != testItem.bytes;
   completePageFn(std::make_unique<Page>(), 0, 0, 0, 0);
+  if (++testItem.stepsInParse < testItem.pages) return ParseStatus::More;
+  malformedMarkupTruncated = testItem.malformed || Storage.bytes(filepath) != testItem.bytes;
   return ParseStatus::Done;
 }
 bool ChapterHtmlSlimParser::finishParse() {

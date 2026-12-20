@@ -73,10 +73,14 @@ class Section {
     // Staging buffer for page serialization (see onPageComplete()).
     std::unique_ptr<uint8_t[]> pageWriteBuffer;
     // The parse reads a content/<n>.html that an earlier session extracted (not this build).
-    // If its markup breaks off, buildSomeMore() extracts it again once (restartBuildWithFreshHtml()).
+    // If its markup breaks off and the copy no longer matches the zip entry, buildSomeMore() keeps
+    // the pages laid out so far as a partial and starts again from a fresh extraction
+    // (restartBuildWithFreshHtml()), with the caller's spec, prewarm choice and popup.
     bool htmlFromCache = false;
     bool preview = false;
+    bool deferAdvancePrewarm = false;
     ReaderRenderSpec spec;
+    std::function<void()> popupFn;
   };
   std::unique_ptr<BuildContext> build_;
   // createSectionFile()'s staging buffer while that full build runs; it owns the
@@ -108,14 +112,16 @@ class Section {
   uint32_t onPageComplete(std::unique_ptr<Page> page);
   bool ensureBuildFileOpen();
   bool finalizeBuild();
-  // One full build. With healRequested, a cached HTML whose markup breaks off is not laid out
-  // with the "Chapter incomplete" page: the HTML and layout are deleted, *healRequested is set
-  // and false returned, so createSectionFile() extracts it again (verified) and builds once more.
+  // One full build. With healRequested, a cached HTML whose markup breaks off and whose bytes no
+  // longer match the zip entry sets *healRequested. The build still finishes (with the "Chapter
+  // incomplete" page), so createSectionFile() keeps it if the freshly extracted second pass fails.
   bool createSectionFileOnce(const ReaderRenderSpec& spec, const std::function<void()>& popupFn,
                              bool* imagesWereSuppressed, bool* layoutAbortedForLowMemory,
                              SectionBuildOptions buildOptions, bool* healRequested);
-  // Incremental counterpart: drops the active build, its layout and the cached HTML, then starts
-  // over from a fresh, verified extraction.
+  // Incremental counterpart, for a cached HTML found damaged: persists the pages laid out so far
+  // as a partial (pageCount stays where the reader saw it), deletes the damaged copy and starts the
+  // build again under a framebuffer loan from a verified extraction. Paced like any build step;
+  // true while the new build runs or readable pages remain.
   bool restartBuildWithFreshHtml();
   // Write the LUTs/anchor map (and, for a partial, the watermark trailer), patch the
   // header, stamp the version byte, and swap the tmp .bin over filePath.

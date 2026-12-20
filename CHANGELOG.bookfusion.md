@@ -154,10 +154,13 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   bytes of another file, and the chapter then ended early on every open. Unpacking now checks the data against
   the book's own checksum (CRC-32) and reads the copy back before keeping it (one more try, then the chapter
   fails to open as before). A kept copy is used only while its size still matches the book. When a kept copy
-  stops at broken markup, the chapter is unpacked again and laid out once more; only if the fresh copy breaks
-  off too (the book itself is malformed) does the "Chapter incomplete" page appear. This happens at most once
-  per chapter while the book is open. Publisher fonts unpacked from the book are reused from the card when
-  their size and checksum match, instead of being written again in every reading session.
+  stops at broken markup, it is read once and compared with the book's checksum. If it differs, the chapter is
+  unpacked again and laid out once more; the pages already shown stay readable meanwhile, and if unpacking
+  fails the earlier layout is kept. If it matches, the book itself is malformed and the "Chapter incomplete"
+  page appears as before, without unpacking anything. The check runs at most once per chapter while the book
+  is open. Publisher fonts unpacked from the book are reused from the card when their size and checksum match,
+  instead of being written again in every reading session (in books that may obfuscate fonts, the checksum of
+  the decoded font is used).
 
 - Pictures left out of a chapter because memory was low come back. The layout of such a chapter (without its
   pictures) used to be kept on the SD card for good, so the pictures stayed missing until the book's cache was

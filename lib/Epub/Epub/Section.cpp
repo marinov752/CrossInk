@@ -183,7 +183,10 @@ bool promoteSectionCache(const std::string& tmpPath, const std::string& filePath
 // Chapter HTML cache integrity. content/<n>.html is only as good as the card under it: on an
 // X4 Pro one 512-byte sector of such a file once read back as stale bytes of another file (a
 // write the card lost). Extraction therefore reads its copy back and checks size and CRC-32
-// against the zip entry before promoting it, and reuse checks the size (no read needed).
+// against the zip entry before promoting it, and reuse checks the size (no read needed). A
+// stale sector keeps the size, so a cached copy whose markup breaks off is CRC-checked too
+// (htmlCopyMatches()): only a copy that differs from the zip entry is extracted again; a
+// chapter malformed in the book itself keeps its warning page without a second extraction.
 // Encrypted items have no usable zip CRC and keep the old behaviour.
 constexpr size_t HTML_VERIFY_BUFFER_SIZE = 4096;
 
@@ -199,22 +202,30 @@ ChapterEntryInfo chapterEntryInfo(const Epub& epub, const std::string& href) {
   return info;
 }
 
-bool extractedHtmlMatches(const std::string& path, const ChapterEntryInfo& entry, const size_t chunkSize) {
-  // One transient buffer (<= 4 KB, after the inflate buffers are freed) reused for every read.
-  const size_t bufSize = std::min(chunkSize, HTML_VERIFY_BUFFER_SIZE);
-  auto buffer = makeUniqueNoThrow<uint8_t[]>(bufSize);
+bool htmlCopyMatches(const std::string& path, const ChapterEntryInfo& entry) {
+  // One transient 4 KB buffer reused for every read: it is taken after the inflate buffers are
+  // freed (or, for a cached copy, between parser steps), so it does not follow the low-memory
+  // inflate chunk size. A failed allocation reads in 256-byte steps instead.
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(HTML_VERIFY_BUFFER_SIZE);
   uint8_t fallback[256];
   uint8_t* buf = buffer ? buffer.get() : fallback;
   HalFile in;
   if (!Storage.openFileForRead("SCT", path, in)) return false;
   uint32_t crc = 0;
   size_t size = 0;
-  const bool read = ZipFile::crc32OfOpenFile(in, buf, buffer ? bufSize : sizeof(fallback), &crc, &size);
+  const bool read =
+      ZipFile::crc32OfOpenFile(in, buf, buffer ? HTML_VERIFY_BUFFER_SIZE : sizeof(fallback), &crc, &size);
   in.close();
   if (read && size == entry.size && crc == entry.crc) return true;
-  LOG_ERR("SCT", "Extracted HTML does not match zip entry: size %u/%u crc %08x/%08x", static_cast<unsigned>(size),
+  LOG_ERR("SCT", "HTML copy does not match zip entry: size %u/%u crc %08x/%08x", static_cast<unsigned>(size),
           static_cast<unsigned>(entry.size), static_cast<unsigned>(crc), static_cast<unsigned>(entry.crc));
   return false;
+}
+
+// A cached copy whose markup broke off: damaged on the card (true), or the book's own markup
+// (false; also when the zip entry gives no CRC to compare against).
+bool cachedHtmlDamaged(const std::string& htmlPath, const ChapterEntryInfo& entry) {
+  return entry.known && !htmlCopyMatches(htmlPath, entry);
 }
 
 // Reuse content/<n>.html only while its size still equals the zip entry's; otherwise delete it.
@@ -264,7 +275,7 @@ bool extractChapterHtml(const Epub& epub, GfxRenderer& renderer, const int fontI
       LOG_ERR("SCT", "Failed to close extracted HTML");
       streamed = false;
     }
-    if (streamed && entry.known && !extractedHtmlMatches(tmpHtmlPath, entry, htmlStreamChunkSize)) {
+    if (streamed && entry.known && !htmlCopyMatches(tmpHtmlPath, entry)) {
       streamed = false;
       if (++mismatches >= 2) {
         Storage.remove(tmpHtmlPath.c_str());
@@ -284,8 +295,9 @@ bool extractChapterHtml(const Epub& epub, GfxRenderer& renderer, const int fontI
   return streamed;
 }
 
-// A cached HTML whose markup breaks off is extracted again at most once per open book and
-// spine (in RAM), so a chapter that is malformed in the EPUB itself never loops.
+// A cached HTML whose markup breaks off is CRC-checked (and, if damaged, extracted again) at
+// most once per open book and spine (in RAM). The CRC check already keeps a chapter that is
+// malformed in the EPUB itself from being extracted again; this is the backstop against loops.
 struct HtmlHealGuard {
   static constexpr uint8_t MAX_SPINES = 8;
   uint32_t book = 0;
@@ -722,8 +734,32 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
   const bool built = createSectionFileOnce(spec, popupFn, imagesWereSuppressed, layoutAbortedForLowMemory,
                                            buildOptions, &healRequested);
   if (!healRequested) return built;
-  return createSectionFileOnce(spec, popupFn, imagesWereSuppressed, layoutAbortedForLowMemory, buildOptions,
-                               nullptr);
+
+  // The first pass read a cached copy that differs from the zip entry: drop it either way.
+  const auto htmlPath = chapterDirectory(*epub, "/content", spineIndex) + "/" + std::to_string(spineIndex) + ".html";
+  Storage.remove(htmlPath.c_str());
+  if (!built) return false;
+  // The first pass committed its layout with the "Chapter incomplete" page. Build again from a
+  // fresh, verified extraction. The second pass writes only its own tmp file, so if it fails (say
+  // the inflate finds too little heap) the first pass's layout stays in place and is kept.
+  LOG_INF("SCT", "Spine %d: cached HTML is damaged; extracting it again and rebuilding", spineIndex);
+  const uint16_t firstPageCount = pageCount;
+  const uint16_t firstBuiltPageCount = builtPageCount_;
+  const uint32_t firstProtectedImageUnits = protectedImageUnits_;
+  const bool firstImagesSuppressed = imagesWereSuppressed && *imagesWereSuppressed;
+  const bool firstLayoutAborted = layoutAbortedForLowMemory && *layoutAbortedForLowMemory;
+  if (createSectionFileOnce(spec, popupFn, imagesWereSuppressed, layoutAbortedForLowMemory, buildOptions, nullptr)) {
+    return true;
+  }
+  // A cancel during the second pass is still a cancel for the caller.
+  if (buildOptions.cancellationObserved && *buildOptions.cancellationObserved) return false;
+  LOG_ERR("SCT", "Spine %d: rebuild from a fresh extraction failed; keeping the first layout", spineIndex);
+  pageCount = firstPageCount;
+  builtPageCount_ = firstBuiltPageCount;
+  protectedImageUnits_ = firstProtectedImageUnits;
+  if (imagesWereSuppressed) *imagesWereSuppressed = firstImagesSuppressed;
+  if (layoutAbortedForLowMemory) *layoutAbortedForLowMemory = firstLayoutAborted;
+  return true;
 }
 
 bool Section::createSectionFileOnce(const ReaderRenderSpec& spec, const std::function<void()>& popupFn,
@@ -962,26 +998,17 @@ bool Section::createSectionFileOnce(const ReaderRenderSpec& spec, const std::fun
       if (cancelBuild()) {
         visitor.abortParse();
         cancelled = true;
-      } else if (healRequested && reusedHtml && !buildOptions.isPreview() && visitor.wasMalformedMarkupTruncated() &&
-                 claimHtmlHeal(epub->getCachePath(), spineIndex)) {
-        // The cached copy may be damaged rather than the book: rebuild from a verified extraction
-        // before settling for the "Chapter incomplete" page.
-        visitor.abortParse();
-        *healRequested = true;
       } else {
+        // The cached copy may be damaged rather than the book. One read-only CRC pass decides;
+        // the layout is finished either way and kept as the fallback for createSectionFile().
+        if (healRequested && reusedHtml && !buildOptions.isPreview() && visitor.wasMalformedMarkupTruncated() &&
+            claimHtmlHeal(epub->getCachePath(), spineIndex) && cachedHtmlDamaged(htmlPath, entry)) {
+          *healRequested = true;
+        }
         success = visitor.finishParse();
       }
       break;
     }
-  }
-  if (healRequested && *healRequested) {
-    LOG_INF("SCT", "Spine %d: cached HTML markup broke off; extracting it again and rebuilding", spineIndex);
-    file.close();
-    Storage.remove(tmpSectionPath.c_str());
-    if (cssParser) cssParser->clear();
-    Storage.remove(htmlPath.c_str());
-    if (Storage.exists(filePath.c_str())) Storage.remove(filePath.c_str());
-    return false;
   }
   LOG_DBG("SCT", "Parser done: spine=%d success=%u pages=%u free=%u maxAlloc=%u", spineIndex, success, pageCount,
           ESP.getFreeHeap(), ESP.getMaxAllocHeap());
@@ -1195,7 +1222,9 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const SectionBuildOptions
   ctx->reusedHtml = htmlCached;
   ctx->htmlFromCache = reusedHtml;
   ctx->preview = buildOptions.isPreview();
+  ctx->deferAdvancePrewarm = buildOptions.deferAdvancePrewarm;
   ctx->spec = spec;
+  ctx->popupFn = popupFn;
   ctx->htmlPath = htmlPath;
   ctx->tmpHtmlPath = tmpHtmlPath;
   ctx->tmpSectionPath = tmpSectionPath;
@@ -1308,10 +1337,7 @@ bool Section::buildSomeMore(const int maxPages) {
   // Pace on pages laid out by THIS build, not pageCount: during a rebuild over a partial,
   // pageCount stays pinned at the partial's watermark until the build passes it, which
   // would otherwise turn one "small" chunk into a blocking rebuild of the whole watermark.
-  int startCount = builtPageCount_;
-  // After a self-heal restart this call lays out the whole chapter before returning, so the
-  // page count the reader has already seen is restored before it can ask for those pages.
-  bool healing = false;
+  const int startCount = builtPageCount_;
   for (;;) {
     const auto status = build_->parser->parseStep();
     lastImagesWereSuppressed_ = lastImagesWereSuppressed_ || build_->parser->wasLowMemoryFallbackTriggered();
@@ -1328,17 +1354,18 @@ bool Section::buildSomeMore(const int maxPages) {
       return false;
     }
     if (status == ChapterHtmlSlimParser::ParseStatus::Done) {
-      if (!healing && build_->htmlFromCache && !build_->preview && build_->parser->wasMalformedMarkupTruncated() &&
-          claimHtmlHeal(epub->getCachePath(), spineIndex)) {
-        if (!restartBuildWithFreshHtml()) return false;
-        healing = true;
-        startCount = builtPageCount_;
-        continue;
+      // A cached copy whose markup broke off gets one read-only CRC pass; only a copy that
+      // differs from the zip entry is replaced. The restart is one paced step: it returns
+      // without laying out further pages.
+      if (build_->htmlFromCache && !build_->preview && build_->parser->wasMalformedMarkupTruncated() &&
+          claimHtmlHeal(epub->getCachePath(), spineIndex) &&
+          cachedHtmlDamaged(build_->htmlPath, chapterEntryInfo(*epub, epub->getSpineItem(spineIndex).href))) {
+        return restartBuildWithFreshHtml();
       }
       return finalizeBuild();
     }
     // ParseStatus::More: yield once we've laid out the requested number of pages.
-    if (!healing && maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) {
+    if (maxPages > 0 && (builtPageCount_ - startCount) >= maxPages) {
       build_->bytesConsumed = build_->parser->parseBytesConsumed();
       return true;
     }
@@ -1348,12 +1375,26 @@ bool Section::buildSomeMore(const int maxPages) {
 bool Section::restartBuildWithFreshHtml() {
   const ReaderRenderSpec spec = build_->spec;
   const std::string htmlPath = build_->htmlPath;
-  LOG_INF("SCT", "Spine %d: cached HTML markup broke off; extracting it again and rebuilding", spineIndex);
-  // Drops the parser, the tmp layout and any layout .bin/partial built from the cached copy.
-  abandonBuild();
+  const std::function<void()> popupFn = build_->popupFn;
+  SectionBuildOptions options;
+  options.deferAdvancePrewarm = build_->deferAdvancePrewarm;
+  LOG_INF("SCT", "Spine %d: cached HTML is damaged; extracting it again and rebuilding", spineIndex);
+  // Keep what the reader can already see: the pages laid out so far become (or extend) the
+  // readable partial, and pageCount stays pinned there until the new build passes it. Nothing
+  // here deletes a readable layout before the new extraction has succeeded.
+  suspendBuild();
   Storage.remove(htmlPath.c_str());
-  // startBuild() finds no cached HTML now and extracts with verification (no preview here).
-  return startBuild(spec);
+  bool started = false;
+  {
+    // Inflating the chapter needs the framebuffer's bytes, as for every other extraction
+    // (the background tick holds none; nested loans stay inert).
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    started = startBuild(spec, options, popupFn);
+  }
+  if (started) return true;
+  LOG_ERR("SCT", "Spine %d: fresh extraction failed; %u readable pages kept", spineIndex,
+          static_cast<unsigned>(pageCount));
+  return pageCount > 0;
 }
 
 bool Section::hasHtmlCache() const {
