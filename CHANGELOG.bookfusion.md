@@ -138,8 +138,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   on the next open after you read on.
 - Reading comes first. Turning to a page that is not laid out yet (a new chapter, or past the pages laid out so
   far) while BookFusion had Wi-Fi on could leave the layout short of memory: the page froze, a loading message
-  appeared, the reader restarted and that sync was lost. Now the layout stops the sync at once, Wi-Fi goes off
-  (without the 5-second wait) and the page is laid out with the memory back. The reader does not restart. If a
+  appeared, the reader restarted and that sync was lost. Now the layout stops the sync at once and the page is laid out
+  with the memory back as soon as Wi-Fi is off: normally well under a second. A sync stuck while connecting
+  cannot be stopped at once: the page then waits up to 10 seconds for Wi-Fi to go off (a second time, up to 10
+  seconds more, if that layout still ran short). The reader does not restart. If a
   layout still ran short of memory while Wi-Fi was on, it is laid out again once Wi-Fi is off instead of restarting
   or stopping at the "last readable page". The sync runs again by itself about 5 seconds after the last page turn
   (`open ... skip:layout` in `sync.log`, then the usual lines); a manual sync that was stopped this way is repeated

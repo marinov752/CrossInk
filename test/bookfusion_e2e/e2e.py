@@ -1128,6 +1128,62 @@ def s17_page_turn_during_sync(ctx):
     return [res]
 
 
+def s17b_page_turn_during_stuck_sync(ctx):
+    """Task 1, the worst case of "reading comes first": the open sync is stuck (as in DNS or a TCP connect,
+    which do not look at the cancel) with the radio holding 96000 of the 140000 bytes when a page turn needs a
+    chapter laid out. The layout cannot take the radio at once: the page waits, for a bounded time, and the
+    reader does not restart."""
+    res = Result("s17b", "Reading first, stuck sync: a page turn into a chapter not laid out while the open sync "
+                         "is stuck waits a bounded time (about 10 s here, 20 s at most), then the page is laid "
+                         "out with no restart and the sync runs again later")
+    fast = {"status": 404, "body": {"error": "not_found"}}
+    r = routes(get_route(responses=[fast, fast, fast]), post_route())
+    r["highlights"] = {"101": []}
+    r["highlight_dump"] = "highlights.json"
+    base = b.make_sd("s17b-page-turn-stuck-sync", open_book=True)
+    env = dict(SLOW_JUMP_ENV)
+    env["CROSSINK_SIM_BF_STUCK_MS"] = "12000"
+    # Reached only when the reader restarts: end the relaunched run.
+    env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT"] = "20000:BACK;28000:QUIT"
+    code, log, reqs, _ = b.run_sim(base, r, ["3500:DOWN", "45000:BACK", "53000:QUIT"], timeout=120, extra_env=env)
+    common_checks(res, log, reqs, code)
+    for line in req_summary(reqs):
+        res.note(line)
+    lines = log.splitlines()
+
+    def log_ms(i):
+        m = re.match(r"\s*\[(\d+)\]", lines[i]) if i is not None else None
+        return int(m.group(1)) if m else None
+
+    def first(pattern, start=0):
+        return next((i for i, l in enumerate(lines) if i >= start and re.search(pattern, l)), None)
+
+    i_stuck = first(r"Simulated stuck request: 12000 ms")
+    i_yield = first(r"\[BFSYNC\] Layout needs memory")
+    res.ok(i_stuck is not None and i_yield is not None and i_stuck < i_yield,
+           "the page turn came while the open sync was stuck with the radio on",
+           "stuck@%s yield@%s" % (i_stuck, i_yield))
+    for line in b.grep(log, r"Radio (off for the layout|still on) after|Low heap during"):
+        res.note("log: " + line[:200])
+    bad = b.grep(log, r"silent restarting|Silent restart|Resuming low-memory partial build|"
+                      r"showing last readable page|heap_restart|Internal heap split")
+    res.ok(not bad, "no silent restart, no 'last readable page', no heap restart", "; ".join(bad[:4]))
+    i_released = first(r"Simulated Wi-Fi heap released", i_yield or 0)
+    i_layout = first(r"primary section cache built: spine=1 ", i_released or 0)
+    res.ok(i_released is not None and i_layout is not None,
+           "chapter 1 was laid out once the radio was off", "released@%s built@%s" % (i_released, i_layout))
+    t_yield, t_layout = log_ms(i_yield), log_ms(i_layout)
+    res.ok(t_yield is not None and t_layout is not None and t_layout - t_yield <= 21000,
+           "the page waited a bounded time for the stuck sync (20 s at most, plus the layout itself)",
+           "page turn @%s ms, chapter laid out @%s ms" % (t_yield, t_layout))
+    i_second = first(r"Simulated Wi-Fi heap: 96000 bytes held", (i_released or 0) + 1)
+    res.ok(i_second is not None, "the sync ran again after the page turns (a second radio session)")
+    posts = [q for q in reqs if q["method"] == "POST"]
+    res.ok(len(posts) == 1 and not state(base).get("pending"),
+           "closing the book pushed the page read on to (one POST, nothing pending)", "; ".join(req_summary(reqs)))
+    return [res]
+
+
 def s18_cut_off_sync(ctx):
     res = Result("s18", "A sync job that does not stop in time (stuck as in DNS or a TCP connect): it is cut off "
                         "after one 5 s wait, later steps do not wait again, Wi-Fi goes off when the job ends, and "
@@ -1634,7 +1690,8 @@ def s22_images_return(ctx):
 SCENARIOS = [s01_settings, s02_sign_in, s03_s04_jump_and_push, s05_sleep, s06_conflict, s07_open_sync_modes,
              s08_close_manual, s09_errors, s10_title_link, s11_sync_sleep, s12_highlights, s13_highlights_off,
              s14_slow_jump, s15_heap_split, s16_heap_split_jump,
-             s17_page_turn_during_sync, s18_cut_off_sync, s19_stalled_jump, s20_resend_unsent,
+             s17_page_turn_during_sync, s17b_page_turn_during_stuck_sync,
+             s18_cut_off_sync, s19_stalled_jump, s20_resend_unsent,
              s21_sleep_with_stuck_job, s22_images_return]
 SCENARIOS += hl_scenarios.HL_SCENARIOS
 
