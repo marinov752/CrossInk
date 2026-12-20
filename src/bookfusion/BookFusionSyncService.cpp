@@ -20,6 +20,7 @@
 #include "BookFusionSyncLog.h"
 #include "activities/RenderLock.h"
 #include "components/UITheme.h"
+#include "util/TaskWatchdog.h"
 
 namespace bookfusion {
 namespace {
@@ -181,7 +182,7 @@ Gate SyncService::automaticGate() const {
   if (!BOOKFUSION_STORE.isSignedIn()) return Gate::SignedOut;
   if (BOOKFUSION_STORE.getNeedsRelink()) return Gate::NeedsRelink;
   if (powerManager.getBatteryPercentage() < kMinBatteryPercent) return Gate::LowBattery;
-  if (worker().busy()) return Gate::Busy;
+  if (worker().busy() || layoutActive()) return Gate::Busy;
   if (net::radioHeldByOther()) return Gate::RadioBusy;
   if (WiFi.status() != WL_CONNECTED && !net::hasSavedCredential()) return Gate::NoWifi;
   if (!net::heapAllowsTls()) return Gate::LowMemory;
@@ -195,7 +196,8 @@ Gate SyncService::automaticGate() const {
 Gate SyncService::manualGate() const {
   if (!BOOKFUSION_STORE.isSignedIn()) return Gate::SignedOut;
   if (BOOKFUSION_STORE.getNeedsRelink()) return Gate::NeedsRelink;
-  if (worker().busy()) return Gate::Busy;
+  // A page is being laid out: the radio would take its memory.
+  if (worker().busy() || layoutActive()) return Gate::Busy;
   // An ESP-NOW screen or the file-transfer hotspot: never switch it to a station.
   if (net::radioHeldByOther()) return Gate::RadioBusy;
   if (WiFi.status() != WL_CONNECTED && !net::hasSavedCredential()) return Gate::NoWifi;
@@ -317,8 +319,11 @@ NetJob* SyncService::newJob(const JobKind kind) {
   }
   job_->kind = kind;
   readerJobReady_ = false;
+  // A radio left on by a cut-off job goes off first, so this job connects (and tears down) its own.
+  switchOffOrphanRadio();
   // The worker is idle: a revocation of an earlier job no longer applies.
   net::clearRadioRevoked();
+  layoutYield_.store(false, std::memory_order_release);
   return job_.get();
 }
 
@@ -337,6 +342,12 @@ bool SyncService::startJob(const JobKind kind) {
     finishJob();
     return false;
   }
+  // A page layout began between the gate and this start (the render task found nothing to stop yet): the job
+  // gives way at its first cancel check, and its work runs again later (as when a layout stops a running job).
+  if (layoutActive()) {
+    layoutYield_.store(true);
+    worker().cancel();
+  }
   return true;
 }
 
@@ -349,8 +360,6 @@ Gate SyncService::startOpenPull(const int64_t now) {
   if (!policy::autoPullAllowed(book->state, now)) return Gate::Skipped;
   NetJob* job = newJob(JobKind::OpenPull);
   if (!job) return Gate::LowMemory;
-  policy::notePullStarted(book->state, now);
-  saveBookState();
   NetItem& item = job->items[0];
   job->itemCount = 1;
   item.bookId = book->bookId;
@@ -359,11 +368,16 @@ Gate SyncService::startOpenPull(const int64_t now) {
   item.trigger = policy::Trigger::Auto;
   item.state = book->state;
   job->keepRadio = hlsync::wantsFollowUp(*book);
+  job->deadlineMs = policy::jobDeadline(millis(), policy::kAutoJobDeadlineMs);
   if (!prepareCommon(*job)) {
     finishJob();
     return Gate::NoWifi;
   }
-  return startJob(JobKind::OpenPull) ? Gate::Ok : Gate::Busy;
+  if (!startJob(JobKind::OpenPull)) return Gate::Busy;
+  // Only a pull that started counts for the 20 s limit (a refused gate must not use it up).
+  policy::notePullStarted(book->state, now);
+  saveBookState();
+  return Gate::Ok;
 }
 
 Gate SyncService::startManual() {
@@ -405,7 +419,7 @@ Gate SyncService::startTitleLink(const Epub& epub, const bool manual) {
   if (!job) return Gate::LowMemory;
   job->pathHash = book->pathHash;
   copyUtf8Prefix(job->query, sizeof(job->query), epub.getTitle());
-  if (manual) job->deadlineMs = millis() + kManualDeadlineMs;
+  job->deadlineMs = policy::jobDeadline(millis(), manual ? kManualDeadlineMs : policy::kAutoJobDeadlineMs);
   if (!prepareCommon(*job)) {
     finishJob();
     return Gate::NoWifi;
@@ -418,6 +432,7 @@ NetJob* SyncService::takeReaderJob() {
     if (jobKindInFlight_ == JobKind::Delivery || !worker().busy()) return nullptr;
     NetJob* job = worker().take();
     if (!job) return nullptr;
+    noteCollected(*job);
     if (!jobAccountCurrent(*job)) {
       LOG_INF(TAG, "Dropped the result of a job for another sign-in");
       finishJob();
@@ -461,7 +476,8 @@ void SyncService::finishJob(const bool keepRadio) {
 void SyncService::releaseRadio() {
   if (!radioHeld_) return;
   radioHeld_ = false;
-  net::tearDown();  // leaves a revoked radio alone
+  // The claim is gone when a page layout had the worker switch the radio off already.
+  if (net::takeKeptRadio()) net::tearDown();  // leaves a revoked radio alone
 }
 
 void SyncService::logRadioSession(const JobKind kind, const uint64_t bookId) {
@@ -474,8 +490,14 @@ void SyncService::logRadioSession(const JobKind kind, const uint64_t bookId) {
 }
 
 Gate SyncService::startHighlights(std::unique_ptr<hlsync::NetWork> work, const bool manual) {
-  bool inherited = radioHeld_ && !net::radioRevoked();
+  const bool held = radioHeld_;
+  bool inherited = held && !net::radioRevoked();
   radioHeld_ = false;
+  // The claim: from here the kept radio is this function's (or its job's) to tear down. Gone when a page
+  // layout had the worker switch it off already.
+  const bool claimed = net::takeKeptRadio();
+  if (!claimed) inherited = false;
+  const bool takenByLayout = held && !claimed;
   if (inherited && net::radioHeldByOther()) {
     // CONC-1: the kept connection dropped (station on, not connected): off, so the job connects afresh.
     net::tearDown();
@@ -488,6 +510,12 @@ Gate SyncService::startHighlights(std::unique_ptr<hlsync::NetWork> work, const b
     release();
     return Gate::Skipped;
   }
+  if (layoutActive() || takenByLayout) {
+    // A page is being laid out, or its layout took the kept radio: the reader starts the follow-up again
+    // once the layout has stopped.
+    release();
+    return Gate::Busy;
+  }
   NetJob* job = newJob(JobKind::Highlights);
   if (!job) {
     release();
@@ -495,7 +523,8 @@ Gate SyncService::startHighlights(std::unique_ptr<hlsync::NetWork> work, const b
   }
   job->hl = std::move(work);
   job->inheritedRadio = inherited;
-  if (manual) job->deadlineMs = millis() + kHighlightsDeadlineMs;
+  job->manual = manual;
+  job->deadlineMs = policy::jobDeadline(millis(), manual ? kHighlightsDeadlineMs : policy::kAutoJobDeadlineMs);
   if (!prepareCommon(*job)) {
     finishJob();
     release();
@@ -510,14 +539,111 @@ Gate SyncService::startHighlights(std::unique_ptr<hlsync::NetWork> work, const b
 
 void SyncService::handleFinished(NetJob* job) {
   if (!job) return;
+  noteCollected(*job);
   // A job of a signed-out (or another) account: drop it without touching the
   // per-book states or the log of the account signed in now.
   if (jobAccountCurrent(*job)) {
     applyPushResults(*job);
     if (job->kind == JobKind::TitleLink) logJob(*job, 0, job->searchStatus, "dropped");
+    // The pull's answer is dropped here (its reader closed): the next open pulls again.
+    dropPull(*job);
+    // A delivery a page layout cut off (a book opened right after another closed): again on the next Home.
+    if (job->kind == JobKind::Delivery && job->yieldedToLayout) {
+      logSkip(JobKind::Delivery, "layout");
+      exitDeliveryRequested_ = true;
+    }
   }
   hlsync::dropLists(*job);
   finishJob();
+}
+
+void SyncService::noteCollected(NetJob& job) {
+  const bool yielded = layoutYield_.exchange(false, std::memory_order_acq_rel);
+  job.yieldedToLayout = yielded && job.cancelled;
+}
+
+void SyncService::dropPull(const NetJob& job) {
+  if (job.kind != JobKind::OpenPull || job.itemCount == 0 || !job.items[0].pull) return;
+  const uint64_t bookId = job.items[0].bookId;
+  if (book_ && book_->stateReady && book_->bookId == bookId) {
+    notePullDropped();
+    return;
+  }
+  HeapObject<BookState> loaded;
+  if (!allocPreferPsram(loaded)) return;
+  if (bookstate::load(bookId, *loaded.get()) != bookstate::LoadStatus::Loaded) return;
+  if (policy::notePullDropped(*loaded.get()) && !bookstate::save(*loaded.get())) {
+    LOG_ERR(TAG, "Book state not saved after a dropped pull");
+  }
+}
+
+void SyncService::notePullDropped() {
+  OpenBook* book = this->book();
+  if (book && book->stateReady && policy::notePullDropped(book->state)) saveBookState();
+}
+
+void SyncService::switchOffOrphanRadio() {
+  if (!revokedOrphan_ || worker().busy()) return;
+  revokedOrphan_ = false;
+  if (!net::radioRevoked()) return;
+  // The job it was revoked from has ended and nobody took the radio: without this Wi-Fi stayed on, and
+  // later jobs (which find it connected) never switched it off.
+  net::clearRadioRevoked();
+  LOG_INF(TAG, "Radio of a cut-off sync job switched off");
+  net::tearDown();
+}
+
+// ---- reading comes first --------------------------------------------------------------
+
+uint32_t SyncService::radioStamp() {
+  // A session open now reads as "since the stamp" too.
+  return net::radioSessionsThisBoot() - (net::radioSessionOpen() ? 1U : 0U);
+}
+
+bool SyncService::takeRadioForLayout(const uint32_t maxMs) {
+  if (!net::radioSessionOpen() && !worker().running()) return false;
+  const uint32_t started = millis();
+  LOG_INF(TAG, "Layout needs memory: BookFusion sync stopped (free=%u)", static_cast<unsigned>(ESP.getFreeHeap()));
+  bool requested = false;
+  while (net::radioSessionOpen() || worker().running()) {
+    if (worker().running()) {
+      // Every pass: a job the main task started a moment ago is stopped too.
+      layoutYield_.store(true, std::memory_order_release);
+      worker().cancel();
+      requested = false;
+    } else if (!requested) {
+      // No job runs: a finished job kept the radio for its follow-up.
+      worker().requestRadioOff();
+      requested = true;
+    }
+    const uint32_t waited = millis() - started;
+    if (maxMs != 0 ? waited >= maxMs : waited >= kLayoutYieldMaxMs) break;
+    // Past the short wait only while a layout could not even start.
+    if (maxMs == 0 && waited >= kLayoutYieldMs && ESP.getFreeHeap() >= kLayoutMinFreeBytes) break;
+    resetTaskWatchdogIfSubscribed();
+    delay(10);
+  }
+  const bool off = !net::radioSessionOpen();
+  const unsigned waitedMs = static_cast<unsigned>(millis() - started);
+  if (off) {
+    LOG_INF(TAG, "Radio off for the layout after %u ms (free=%u)", waitedMs, static_cast<unsigned>(ESP.getFreeHeap()));
+  } else {
+    LOG_ERR(TAG, "Radio still on after %u ms (free=%u)", waitedMs, static_cast<unsigned>(ESP.getFreeHeap()));
+  }
+  return true;
+}
+
+void SyncService::beginLayout() {
+  layoutDepth_.fetch_add(1);  // before the look at the worker: startJob() looks the other way round
+  takeRadioForLayout(0);
+}
+
+void SyncService::endLayout() { layoutDepth_.fetch_sub(1, std::memory_order_acq_rel); }
+
+bool SyncService::radioTookLayoutMemory(const uint32_t stamp) {
+  if (!net::radioSessionOpen() && net::radioSessionsThisBoot() == stamp) return false;
+  takeRadioForLayout(kLayoutYieldMaxMs);
+  return !net::radioSessionOpen();
 }
 
 void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
@@ -530,7 +656,7 @@ void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
       keptRadioSince_ = millis() | 1;
     } else if (millis() - keptRadioSince_ >= kKeptRadioMs) {
       job_->radioKept = false;
-      net::tearDown();
+      if (net::takeKeptRadio()) net::tearDown();
       keptRadioSince_ = 0;
     }
   } else {
@@ -551,6 +677,8 @@ void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
       handleFinished(worker().take());
     }
   }
+  // B-M1: a cut-off job that has ended left its (revoked) radio on.
+  if (!radioScreen) switchOffOrphanRadio();
   if (exitDeliveryRequested_ && deliveryAllowed && !book_ && !worker().busy() && !job_) {
     exitDeliveryRequested_ = false;
     startExitDelivery();
@@ -559,15 +687,26 @@ void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
   if (!job_ && !worker().busy()) logRadioSession(jobKindInFlight_, book_ ? book_->bookId : 0);
 }
 
-void SyncService::cancelAndWait() {
+void SyncService::cancelAndWait(const bool callerTakesRadio) {
+  // A caller that takes the radio owns it from here, also one revoked earlier.
+  if (callerTakesRadio) revokedOrphan_ = false;
   if (worker().busy()) {
     const bool readerJob = jobKindInFlight_ != JobKind::Delivery;
     worker().cancel();
+    // Already cut off and still stuck: the radio is revoked, so there is nothing to wait for again (every
+    // later step, the reader closing, sleep, a Wi-Fi screen, would wait its own 5 s).
+    const bool cutOffBefore = net::radioRevoked() && worker().running();
+    if (cutOffBefore) {
+      LOG_INF(TAG, "Sync job already cut off: not waiting again");
+      if (readerJob) clearToast();
+      return;
+    }
     if (!worker().waitIdle(kCancelWaitMs)) {
       // Stuck in DNS or a TCP connect (they do not poll the abort): the caller
       // takes the radio now, so the job must not touch it again.
       LOG_ERR(TAG, "Sync worker still busy after cancel: radio revoked");
       net::revokeRadio();
+      if (!callerTakesRadio) revokedOrphan_ = true;
       logSkip(jobKindInFlight_, "cancel_timeout");
       if (readerJob) clearToast();
       return;
@@ -620,6 +759,7 @@ void SyncService::startExitDelivery() {
     logSkip(JobKind::Delivery, "no_credential");
     return;
   }
+  job->deadlineMs = policy::jobDeadline(millis(), policy::kAutoJobDeadlineMs);
   startJob(JobKind::Delivery);
 }
 

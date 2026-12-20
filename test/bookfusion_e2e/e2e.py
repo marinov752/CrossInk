@@ -771,8 +771,9 @@ def s14_slow_jump(ctx):
     target = ctx["target"]
     res = Result("s14", "Slow device, radio heap: the open jump into a chapter not laid out lands on the target "
                         "page and closing there pushes nothing")
-    res_b = Result("s14b", "Slow device, the same jump cut short by a low-heap restart (old radio order): the "
-                           "restart keeps the target, the reopened reader re-lands, and nothing is pushed")
+    res_b = Result("s14b", "Slow device, the same jump with the highlight job on the kept radio (old radio "
+                           "order): the jump's layout takes the radio back, there is no restart, the jump lands, "
+                           "and the highlights run after it")
     t_off = target["sourceOffset"]
 
     # --- s14: the fixed order (radio off before the jump's chapter is laid out) ------------------------------
@@ -828,28 +829,46 @@ def s14_slow_jump(ctx):
     res.note("screenshots: %s/shots/landed.png (shows 'TARGETWORD'), %s/shots/next-page.png" % (base, base2))
 
     # --- s14b: the old order (the radio kept for highlights while chapter 4 is laid out) ---------------------
-    base = b.make_sd("s14b-slow-jump-restart", open_book=True)
+    # Before "reading first" this layout ran short of memory and the reader restarted silently. Now the layout
+    # stops the highlight job and switches its radio off first.
+    base = b.make_sd("s14b-slow-jump-radio", open_book=True)
+    r_b = routes(get_route(b.remote_position(target, T_REMOTE, 65.77)), post_route())
+    r_b["highlights"] = {"101": []}
+    r_b["highlight_dump"] = "highlights.json"
     env = dict(SLOW_JUMP_ENV)
     env["CROSSINK_SIM_BF_JUMP_KEEPS_RADIO"] = "1"
+    # Reached only when the reader restarts (the failure this scenario guards against): end the relaunch.
     env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT"] = "32000:BACK;40000:QUIT"
-    env["CROSSPOINT_SIM_SCREENSHOTS_AFTER_REBOOT"] = "30000:%s" % os.path.join(base, "shots", "relanded.bmp")
-    code, log, reqs, snaps = b.run_sim(base, r, ["45000:BACK", "53000:QUIT"], timeout=150, extra_env=env,
-                                       watch=[BOOK_JSON])
+    code, log, reqs, snaps = b.run_sim(base, r_b, ["45000:BACK", "53000:QUIT"], shots=[(40000, "landed")],
+                                       timeout=150, extra_env=env, watch=[BOOK_JSON])
     common_checks(res_b, log, reqs, code)
     for line in req_summary(reqs):
         res_b.note(line)
-    res_b.ok(bool(b.grep(log, r"Low heap during initial EPUB layout")) and
-             bool(b.grep(log, r"silent restarting")), "the radio heap aborted the layout: low-heap silent restart",
-             "; ".join(b.grep(log, r"Low heap during|silent restarting")))
-    kept = b.grep(log, r"Silent restart keeps visible text offset \d+")
-    res_b.ok(bool(kept), "the restart saved the jump's visible text offset, not the chapter start", "; ".join(kept))
-    resolved = [int(m.group(1)) for m in (re.search(r"Resolved visible text offset \d+ to page (\d+)", l)
-                                          for l in b.grep(log, r"Resolved visible text offset")) if m]
-    res_b.ok(bool(resolved) and resolved[-1] > 0, "the restarted reader resolved it past page 0", str(resolved))
-    res_b.ok(bool(b.grep(log, r"Jump not landed before the last restart: back to spine=4")),
-             "the reopened reader re-landed the unlanded jump (no network needed)")
+    lines = log.splitlines()
+    bad = b.grep(log, r"Low heap during|silent restarting|Silent restart|Resuming low-memory partial build|"
+                      r"Jump not landed before the last restart")
+    res_b.ok(not bad, "no low-heap layout abort, no silent restart, no re-landing", "; ".join(bad[:4]))
+    i_reopen = next((i for i, l in enumerate(lines) if "Jump: reopen spine=4" in l), None)
+    i_yield = next((i for i, l in enumerate(lines) if i_reopen is not None and i > i_reopen and
+                    "Layout needs memory: BookFusion sync stopped" in l), None)
+    i_off = next((i for i, l in enumerate(lines) if i_yield is not None and i > i_yield and
+                  "Simulated Wi-Fi heap released" in l), None)
+    i_layout = next((i for i, l in enumerate(lines) if i_reopen is not None and i > i_reopen and
+                     re.search(r"Start incremental section build: spine=4|Create section start: spine=4", l)), None)
+    res_b.ok(i_yield is not None and i_off is not None and i_layout is not None and i_off < i_layout,
+             "the jump's layout stopped the highlight job and the radio went off before chapter 4 was laid out",
+             "reopen@%s yield@%s off@%s layout@%s" % (i_reopen, i_yield, i_off, i_layout))
     check_unread_landing(res_b, book, target, log, reqs, snaps, base)
-    res_b.note("screenshots: %s/shots/relanded.png (shows 'TARGETWORD')" % base)
+    synclog = b.sd_text(base, "/.crosspoint/bookfusion/sync.log") or ""
+    for line in synclog.splitlines():
+        res_b.note("sync.log: " + line)
+    res_b.ok(" highlights book=101 http=0 skip:layout " in synclog,
+             "sync.log: the highlight job gave way to the layout (highlights skip:layout)")
+    i_landed = next((i for i, l in enumerate(lines) if "Jump landed: spine=4" in l), None)
+    i_hl = next((i for i, l in enumerate(lines) if re.search(r"\[BFSYNC\] .*highlights book=101 .*hl:list", l)), None)
+    res_b.ok(i_landed is not None and i_hl is not None and i_landed < i_hl,
+             "the highlights ran again after the landing (sync.log hl:list)", "landed@%s hl@%s" % (i_landed, i_hl))
+    res_b.note("screenshot: %s/shots/landed.png (shows 'TARGETWORD')" % base)
     return [res, res_b]
 
 
@@ -883,8 +902,7 @@ def s15_heap_split(ctx):
     res = Result("s15", "Radio session heap: after the open pull and its highlights job the largest internal block "
                         "is whole again and the background layout of the chapter keeps running")
     res_b = Result("s15b", "The same session with the old placement (a session block left in internal RAM): the "
-                           "split heap pauses the layout, the reader restarts once on the same page and skips the "
-                           "pull it just ran")
+                           "split heap pauses the layout, the reader does not restart, and closing still delivers")
     # GET 404 (no remote position): no jump, the highlight follow-up runs at once on the kept radio. DOWN at 3 s
     # leaves the title page for chapter 1, laid out at 1 s per page after the radio is off.
     r = routes(get_route(status=404, body={"error": "not_found"}), post_route())
@@ -926,11 +944,14 @@ def s15_heap_split(ctx):
            "exit, 2 when it is paused)", str(pages))
 
     # --- s15b: the old placement (the firmware before the session policy) ------------------------------------
-    base = b.make_sd("s15b-heap-split-restart", open_book=True)
+    # The fork's own "restart when the heap is split" safety net is gone (reading first: no restart the reader
+    # did not ask for). The layout stays paused, the reader stays on its page, and the close delivery still runs.
+    base = b.make_sd("s15b-heap-split-no-restart", open_book=True)
     env = dict(HEAP_SPLIT_ENV)
     env["CROSSINK_SIM_BF_OLD_SESSION_POLICY"] = "1"
+    # Reached only when the reader restarts (the failure this scenario guards against): end the relaunch.
     env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT"] = "12000:BACK;20000:QUIT"
-    code, log, reqs, _ = b.run_sim(base, r, ["3000:DOWN", "40000:QUIT"], timeout=120, extra_env=env)
+    code, log, reqs, _ = b.run_sim(base, r, ["3000:DOWN", "14000:BACK", "22000:QUIT"], timeout=120, extra_env=env)
     common_checks(res_b, log, reqs, code)
     for line in req_summary(reqs):
         res_b.note(line)
@@ -943,60 +964,46 @@ def s15_heap_split(ctx):
     res_b.ok(bool(radio) and radio[0][0] == "highlights" and radio[0][2:4] == ("60000", "30000") and
              int(radio[0][7]) >= 45056, "sync.log: blk=60000>30000 with free >= 45056 (split, not exhausted)",
              str(radio[:1]))
-    i_restart = next((i for i, l in enumerate(lines) if "Silent restart (target=reader" in l), None)
-    before = lines[:i_restart] if i_restart is not None else lines
-    res_b.ok(any("Pausing background section build: low heap (free=89936, maxAlloc=30000" in l for l in before),
+    res_b.ok(any("Pausing background section build: low heap (free=89936, maxAlloc=30000" in l for l in lines),
              "the split heap paused the background layout of chapter 1")
-    split = b.grep(log, r"Internal heap split after a BookFusion radio session")
-    res_b.ok(len(split) == 1 and i_restart is not None, "the reader restarted once (safety net)", "; ".join(split))
-    res_b.ok(" reader book=101 http=0 heap_restart " in synclog, "sync.log: heap_restart line")
-    res_b.ok(persisted_pages(before) == [2], "the pages laid out so far were kept for the restarted reader",
-             str(persisted_pages(before)))
-    after = lines[i_restart:] if i_restart is not None else []
-    res_b.ok(any("Partial cache found (2 pages)" in l for l in after) and
-             any("Resolved visible text offset 0 to page 0" in l for l in after) and
-             any("Start incremental section build: spine=1" in l for l in after),
-             "the restarted reader reopened chapter 1 on the same page")
-    res_b.ok(" open book=101 http=0 skip:heap_restart " in synclog, "the reopened book skipped its automatic pull "
-             "(sync.log open skip:heap_restart)")
+    bad = b.grep(log, r"Internal heap split|Silent restart|silent restarting|heap_restart")
+    res_b.ok(not bad and "heap_restart" not in synclog, "the reader did not restart (no heap restart any more)",
+             "; ".join(bad[:3]))
+    res_b.ok(persisted_pages(lines) == [2], "the reader stayed on its page: the 2 pages laid out were kept on exit",
+             str(persisted_pages(lines)))
     gets = [q for q in reqs if q["method"] == "GET"]
     hreqs = b.highlight_requests(base)
     res_b.ok(len(hreqs) == 1 and len(gets) == 2 and len(radio) == 2 and radio[1][0] == "deliver",
-             "no second pull or highlights job: one open GET, one highlights search, then only the close delivery "
-             "(guard GET + POST)", "%s; %d highlight requests" % (req_summary(reqs), len(hreqs)))
-    res_b.ok(not any("Pausing background section build" in l for l in after),
-             "after the restart the layout is not paused")
-    res_b.ok(bool(persisted_pages(after)) and persisted_pages(after)[0] >= 5,
-             "after the restart chapter 1 kept being laid out in the background", str(persisted_pages(after)))
+             "one open GET, one highlights search, then the close delivery (guard GET + POST)",
+             "%s; %d highlight requests" % (req_summary(reqs), len(hreqs)))
+    posts = [q for q in reqs if q["method"] == "POST"]
+    res_b.ok(len(posts) == 1 and not state(base).get("pending"), "the page read is delivered on close (one POST)",
+             "; ".join(req_summary(posts)))
     return [res, res_b]
 
 
 def s16_heap_split_jump(ctx):
-    """The safety net in the jump path. The open pull jumps into chapter 4, which is not laid out yet: the radio
+    """The split heap in the jump path. The open pull jumps into chapter 4, which is not laid out yet: the radio
     goes off for its layout and the highlights follow-up waits for the landing (s14). With the old placement the
-    session leaves the heap split, so the layout of chapter 4 pauses for memory right after the landing. The
-    deferred highlights run anyway (a layout paused for memory is settled), then the reader restarts once on the
-    landed page, and reading on is laid out in the background. Without that the follow-up waited forever, the
-    reader never restarted, and the page turns below ran into the split heap ("Indexing")."""
+    session leaves the heap split, so the layout of chapter 4 pauses for memory right after the landing. Reading
+    first: the reader does not restart, and the automatic highlights follow-up does not start a radio session
+    while the reader is short on memory (sync.log: highlights skip:low_memory, once). The pages turned after it
+    are laid out one by one, and closing the book still delivers the position."""
     book = ctx["book"]
     target = ctx["target"]
     t_off = target["sourceOffset"]
-    res = Result("s16", "Split heap after the open jump into a chapter not laid out: the deferred highlights run, "
-                        "the reader restarts once on the landed page, and the pages turned after it are laid out "
-                        "in the background")
+    res = Result("s16", "Split heap after the open jump into a chapter not laid out: the jump lands, the reader "
+                        "does not restart, no automatic radio session starts while it is short on memory, and "
+                        "closing delivers the page read on to")
     base = b.make_sd("s16-heap-split-jump", open_book=True)
     r = routes(get_route(b.remote_position(target, T_REMOTE, 65.77)), post_route())
     r["highlights"] = {"101": []}
     r["highlight_dump"] = "highlights.json"
     env = dict(HEAP_SPLIT_ENV)
     env["CROSSINK_SIM_BF_OLD_SESSION_POLICY"] = "1"
-    # After the restart: chapter 4's layout first catches up with the pages kept for it (1 s per page), then
-    # four pages are turned and the book is closed.
-    turns_after = ["26000:DOWN", "28000:DOWN", "30000:DOWN", "32000:DOWN"]
-    env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT"] = ";".join(turns_after + ["40000:BACK", "48000:QUIT"])
-    env["CROSSPOINT_SIM_SCREENSHOTS_AFTER_REBOOT"] = "38000:%s" % os.path.join(base, "shots", "after-restart.bmp")
-    # Reached only without the restart (the bug): the same four page turns in the split heap.
-    script = ["45000:DOWN", "47000:DOWN", "49000:DOWN", "51000:DOWN", "60000:BACK", "68000:QUIT"]
+    # Reached only when the reader restarts (the failure this scenario guards against): end the relaunch.
+    env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT"] = "30000:BACK;38000:QUIT"
+    script = ["45000:DOWN", "49000:DOWN", "60000:BACK", "68000:QUIT"]
     code, log, reqs, snaps = b.run_sim(base, r, script, shots=[(24000, "landed")], timeout=200, extra_env=env,
                                        watch=[BOOK_JSON])
     common_checks(res, log, reqs, code)
@@ -1008,79 +1015,34 @@ def s16_heap_split_jump(ctx):
         res.note("sync.log: " + line)
     res.ok(bool(radio) and radio[0][0] == "open" and radio[0][2:4] == ("60000", "30000"),
            "the open pull's session left the heap split (old placement: blk=60000>30000)", str(radio[:1]))
-    res.ok(not b.grep(log, r"Low heap during|silent restarting"), "no low-heap layout abort",
-           "; ".join(b.grep(log, r"Low heap during|silent restarting")))
+    bad = b.grep(log, r"Low heap during|silent restarting|Silent restart|Internal heap split|heap_restart")
+    res.ok(not bad and "heap_restart" not in synclog, "no low-heap layout abort and no restart of any kind",
+           "; ".join(bad[:4]))
 
-    # The landing, before anything else.
-    i_landed = next((i for i, l in enumerate(lines) if "Jump landed: spine=4" in l), None)
+    # The landing.
     landed = [int(m.group(1)) for m in (re.search(r"Jump landed: spine=4 page=(\d+)", l) for l in lines) if m]
     res.ok(len(landed) == 1 and landed[0] > 0, "the jump landed once in chapter 4, past its first page",
            "; ".join(jumps(log)))
-    landed_page = landed[0] if landed else -1
     rec = next((d for _, d in landed_states(snaps) if d.get("syncedLocalCfi")), None)
     res.ok(rec is not None and rec.get("syncedCfi") == target["cfi"],
            "the landing was recorded (syncedLocalCfi) while syncedCfi is the remote cfi",
            json.dumps(rec) if rec else "no state with syncedLocalCfi")
-    i_pause = next((i for i, l in enumerate(lines) if "Pausing background section build: low heap" in l), None)
-    res.ok(i_pause is not None, "the split heap paused the layout of chapter 4")
-    def log_ms(i):
-        m = re.match(r"\s*\[(\d+)\]", lines[i]) if i is not None else None
-        return int(m.group(1)) if m else None
-    i_wait = next((i for i, l in enumerate(lines) if "Deferred highlights: the layout waits for memory" in l), None)
-    t_from = max([t for t in (log_ms(i_landed), log_ms(i_pause)) if t is not None], default=None)
-    t_wait = log_ms(i_wait)
-    res.ok(t_wait is not None and t_from is not None and t_wait - t_from >= 950,
-           "the deferred highlights waited ~1 s for the paused layout before starting",
-           "wait line @%s ms, landing/pause @%s ms" % (t_wait, t_from))
+    res.ok(any("Pausing background section build: low heap" in l for l in lines),
+           "the split heap paused the layout of chapter 4")
 
-    # The deferred highlights, then the restart.
-    i_hl = next((i for i, l in enumerate(lines) if re.search(r"\[BFSYNC\] .*highlights book=101 .*hl:list", l)), None)
-    i_restart = next((i for i, l in enumerate(lines) if "Silent restart (target=reader" in l), None)
-    res.ok(i_landed is not None and i_hl is not None and i_landed < i_hl and
-           (i_restart is None or i_hl < i_restart),
-           "the deferred highlights ran after the landing, before any restart (sync.log hl:list)",
-           "landed@%s hl@%s restart@%s" % (i_landed, i_hl, i_restart))
-    res.ok(len(radio) >= 2 and radio[1][0] == "highlights", "the highlights job had a radio session of its own",
-           str(radio))
-    split = b.grep(log, r"Internal heap split after a BookFusion radio session")
-    res.ok(len(split) == 1 and i_restart is not None and i_hl is not None and i_hl < i_restart,
-           "then the reader restarted once (safety net)", "; ".join(split) or "no heap restart")
-    slines = synclog.splitlines()
-    j_radio2 = next((i for i, l in enumerate(slines) if " radio#2 " in l), None)
-    j_restart = next((i for i, l in enumerate(slines) if " reader book=101 http=0 heap_restart " in l), None)
-    res.ok(j_radio2 is not None and j_restart is not None and j_radio2 < j_restart,
-           "sync.log: heap_restart after the highlights session (radio#2)",
-           "radio#2@%s heap_restart@%s" % (j_radio2, j_restart))
+    # Short on memory: no automatic radio session until the book closes.
+    skips = [l for l in synclog.splitlines() if " highlights book=101 http=0 skip:low_memory " in l]
+    res.ok(len(skips) == 1, "sync.log: the automatic highlights follow-up waits for memory (skip:low_memory, "
+           "logged once)", "%d lines" % len(skips))
+    hreqs = b.highlight_requests(base)
+    res.ok(len(radio) == 2 and radio[1][0] == "deliver" and not hreqs,
+           "no radio session between the open pull and the close delivery, no highlight request",
+           "%s; %d highlight requests" % (str([x[0] for x in radio]), len(hreqs)))
 
-    # The restarted reader: same page, no pull, no re-land, the layout no longer paused.
-    after = lines[i_restart:] if i_restart is not None else []
-    before = lines[:i_restart] if i_restart is not None else lines
-    kept = persisted_pages(before)
-    res.ok(bool(kept) and kept[-1] > landed_page, "the pages laid out so far were kept for the restarted reader",
-           str(kept))
-    reopened = [int(m.group(1)) for m in (re.search(r"Resolved visible text offset \d+ to page (\d+)", l)
-                                          for l in after) if m]
-    res.ok(any("Partial cache found (%d pages)" % kept[-1] in l for l in after) if kept else False,
-           "the restarted reader reopened chapter 4 from those pages")
-    res.ok(reopened[:1] == [landed_page], "on the landed page (%d)" % landed_page, str(reopened))
-    res.ok(" open book=101 http=0 skip:heap_restart " in synclog,
-           "the reopened book skipped its automatic pull (sync.log open skip:heap_restart)")
-    res.ok(not any("Jump not landed before the last restart" in l for l in after),
-           "the landed jump is not re-landed after the restart")
-    res.ok(i_restart is not None and not any("Pausing background section build" in l for l in after),
-           "after the restart the layout is not paused")
-    shown = landed_page + len(turns_after)
-    exit_pages = persisted_pages(after)
-    res.ok(bool(exit_pages) and exit_pages[-1] > shown + 1,
-           "the %d pages turned after the restart were laid out ahead in the background (pages kept on exit "
-           "> page %d + 1)" % (len(turns_after), shown), str(exit_pages))
-
-    # The network: one pull, one highlights search, and the close delivery of the page read on to.
+    # The network: one pull, and the close delivery of the page read on to.
     gets = [q for q in reqs if q["method"] == "GET"]
     posts = [q for q in reqs if q["method"] == "POST"]
-    hreqs = b.highlight_requests(base)
-    res.ok(len(gets) == 2 and len(hreqs) == 1, "one open GET, one highlights search, and the close guard GET",
-           "%d GET, %d highlight requests" % (len(gets), len(hreqs)))
+    res.ok(len(gets) == 2, "one open GET and the close guard GET", "%d GET" % len(gets))
     pushed = book.decode([posts[0]["json"]["cfi"]])[0] if len(posts) == 1 and posts[0].get("json") else None
     res.ok(pushed is not None and pushed.get("spineIndex") == 4 and pushed.get("sourceOffset", -1) > t_off,
            "one POST on close: a page of chapter 4 after the landed one (the page read on to, never the jump "
@@ -1089,7 +1051,147 @@ def s16_heap_split_jump(ctx):
     res.ok(bool(posts) and final.get("syncedCfi") == posts[-1]["json"]["cfi"] and not final.get("landPending") and
            not final.get("pending"), "final state: the pushed page is agreed, no landPending, nothing pending",
            json.dumps(final))
-    res.note("screenshots: %s/shots/landed.png, %s/shots/after-restart.png" % (base, base))
+    res.note("screenshot: %s/shots/landed.png" % base)
+    return [res]
+
+
+def s17_page_turn_during_sync(ctx):
+    res = Result("s17", "Reading first: a page turn into a chapter not laid out while the open sync holds the "
+                        "radio stops the sync at once, the page is laid out without a restart, and the sync runs "
+                        "again once the page turns have stopped")
+    # The open pull's GET is answered after 8 s, so the radio (96000 of the 140000 bytes of internal heap) is
+    # still up when DOWN at 3.5 s leaves the title page for chapter 1, which is not laid out: 44000 bytes are
+    # free, under the 45056 the layout needs. A second DOWN at 6 s is a page turn while the retry waits.
+    slow = {"status": 404, "body": {"error": "not_found"}, "delay_ms": 8000}
+    fast = {"status": 404, "body": {"error": "not_found"}}
+    r = routes(get_route(responses=[slow, fast]), post_route())
+    r["highlights"] = {"101": []}
+    r["highlight_dump"] = "highlights.json"
+    base = b.make_sd("s17-page-turn-during-sync", open_book=True)
+    env = dict(SLOW_JUMP_ENV)
+    # Reached only when the reader restarts (the bug): end the relaunched run.
+    env["CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT"] = "20000:BACK;28000:QUIT"
+    code, log, reqs, _ = b.run_sim(base, r, ["3500:DOWN", "6000:DOWN", "30000:BACK", "38000:QUIT"],
+                                   shots=[(9000, "page-turned")], timeout=120, extra_env=env)
+    common_checks(res, log, reqs, code)
+    for line in req_summary(reqs):
+        res.note(line)
+    lines = log.splitlines()
+    synclog = b.sd_text(base, "/.crosspoint/bookfusion/sync.log") or ""
+    for line in synclog.splitlines():
+        res.note("sync.log: " + line)
+
+    def log_ms(i):
+        m = re.match(r"\s*\[(\d+)\]", lines[i]) if i is not None else None
+        return int(m.group(1)) if m else None
+
+    def first(pattern, start=0):
+        return next((i for i, l in enumerate(lines) if i >= start and re.search(pattern, l)), None)
+
+    i_held = first(r"Simulated Wi-Fi heap: 96000 bytes held")
+    i_layout = first(r"(Start incremental section build|Create section start): spine=1")
+    res.ok(i_held is not None and i_layout is not None and i_held < i_layout,
+           "the page turn into chapter 1 came while the open sync held the radio",
+           "held@%s layout@%s" % (i_held, i_layout))
+    bad = b.grep(log, r"Low heap during|silent restarting|Silent restart|Resuming low-memory partial build|"
+                      r"showing last readable page")
+    res.ok(not bad, "no low-heap layout abort, no silent restart, no 'last readable page'", "; ".join(bad[:4]))
+    res.ok(not b.grep(log, r"heap_restart|Internal heap split"), "no heap restart")
+    i_yield = first(r"\[BFSYNC\] Layout needs memory")
+    i_released = first(r"Simulated Wi-Fi heap released")
+    res.ok(i_yield is not None and i_released is not None and i_layout is not None and i_released < i_layout,
+           "the sync gave way: the radio went off before chapter 1 was laid out",
+           "yield@%s released@%s layout@%s" % (i_yield, i_released, i_layout))
+    t_yield, t_released = log_ms(i_yield), log_ms(i_released)
+    res.ok(t_yield is not None and t_released is not None and t_released - t_yield < 1000,
+           "the radio was off within 1 s of the page turn (no 5 s wait)",
+           "yield @%s ms, radio off @%s ms" % (t_yield, t_released))
+    # The sync again, later.
+    i_second = first(r"Simulated Wi-Fi heap: 96000 bytes held", (i_released or 0) + 1)
+    res.ok(i_second is not None, "the sync ran again after the page turns (a second radio session)")
+    t_second = log_ms(i_second)
+    res.ok(t_second is not None and t_second >= 6000 + 4000,
+           "the retry waited a few seconds after the last page turn (6.0 s)", "second session @%s ms" % t_second)
+    gets = [q for q in reqs if q["method"] == "GET"]
+    res.ok(any(q["status"] == 404 for q in gets) and len(gets) >= 2,
+           "requests: the cut-off GET and the retried pull's GET", str([(q["method"], q["status"]) for q in reqs]))
+    res.ok(bool(re.search(r" open book=101 http=0 .*layout", synclog)),
+           "sync.log: the cut-off pull is logged as given up for the layout")
+    res.ok(bool(re.search(r" open book=101 http=404 ", synclog)),
+           "sync.log: the retried open pull got its answer (http=404: nothing on BookFusion yet)")
+    final = state(base)
+    posts = [q for q in reqs if q["method"] == "POST"]
+    res.ok(len(posts) == 1 and not final.get("pending"),
+           "closing the book pushed the page read on to (one POST, nothing pending)",
+           "%d POST; %s" % (len(posts), json.dumps(final)))
+    res.note("screenshot: %s/shots/page-turned.png" % base)
+    return [res]
+
+
+def s18_cut_off_sync(ctx):
+    res = Result("s18", "A sync job that does not stop in time (stuck as in DNS or a TCP connect): it is cut off "
+                        "after one 5 s wait, later steps do not wait again, Wi-Fi goes off when the job ends, and "
+                        "the next open pulls again")
+    # The first request of the boot is stuck for 14 s without looking at the cancel (simulator knob). BACK at
+    # 4 s closes the book: one 5 s wait, then the radio is revoked. The book is opened and closed again while
+    # the job is still stuck (no second wait). When the job ends (~15 s) nobody has taken its radio, so it is
+    # switched off. The third open (18 s) pulls: the cut-off pull did not use up the 20 s limit.
+    r = routes(get_route(status=404, body={"error": "not_found"}), post_route())
+    r["highlights"] = {"101": []}
+    r["highlight_dump"] = "highlights.json"
+    base = b.make_sd("s18-cut-off-sync", open_book=True)
+    env = {"CROSSINK_SIMULATOR_INTERNAL_FREE": "140000", "CROSSINK_SIM_WIFI_HEAP_BYTES": "20000",
+           "CROSSINK_SIM_BF_STUCK_MS": "14000"}
+    script = ["4000:BACK", "10500:" + TAP_HOME_BOOK, "12500:BACK", "18000:" + TAP_HOME_BOOK, "23000:BACK",
+              "30000:QUIT"]
+    code, log, reqs, _ = b.run_sim(base, r, script, timeout=120, extra_env=env)
+    common_checks(res, log, reqs, code)
+    for line in req_summary(reqs):
+        res.note(line)
+    lines = log.splitlines()
+    synclog = b.sd_text(base, "/.crosspoint/bookfusion/sync.log") or ""
+    for line in synclog.splitlines():
+        res.note("sync.log: " + line)
+
+    def log_ms(i):
+        m = re.match(r"\s*\[(\d+)\]", lines[i]) if i is not None else None
+        return int(m.group(1)) if m else None
+
+    def find(pattern, start=0):
+        return next((i for i, l in enumerate(lines) if i >= start and re.search(pattern, l)), None)
+
+    i_stuck = find(r"Simulated stuck request: 14000 ms")
+    i_over = find(r"Simulated stuck request over")
+    res.ok(i_stuck is not None and i_over is not None, "the open pull's request was stuck for 14 s")
+    revoked = [i for i, l in enumerate(lines) if "Sync worker still busy after cancel: radio revoked" in l]
+    res.ok(len(revoked) == 1 and i_over is not None and revoked[0] < i_over,
+           "closing the book cut the job off after one wait (radio revoked once)", "%d times" % len(revoked))
+    res.ok(synclog.count(" skip:cancel_timeout ") == 1, "sync.log: one cancel_timeout line")
+    i_again = find(r"Sync job already cut off: not waiting again")
+    res.ok(i_again is not None and i_over is not None and revoked and revoked[0] < i_again < i_over,
+           "the second close, with the job still stuck, did not wait again", "again@%s over@%s" % (i_again, i_over))
+    i_exit2 = find(r"reader exit after caches", i_again or 0)
+    t_again, t_exit2 = log_ms(i_again), log_ms(i_exit2)
+    res.ok(t_again is not None and t_exit2 is not None and t_exit2 - t_again < 1000,
+           "the second close took under 1 s (it was 5 s more)", "cancel @%s ms, reader exit @%s ms" % (t_again, t_exit2))
+    # Wi-Fi off once the cut-off job has ended.
+    i_orphan = find(r"Radio of a cut-off sync job switched off", i_over or 0)
+    i_released = find(r"Simulated Wi-Fi heap released", i_over or 0)
+    res.ok(i_orphan is not None and i_released is not None and i_orphan < i_released,
+           "when the cut-off job ended, its radio was switched off",
+           "over@%s off@%s released@%s" % (i_over, i_orphan, i_released))
+    t_over, t_released = log_ms(i_over), log_ms(i_released)
+    res.ok(t_over is not None and t_released is not None and t_released - t_over < 2000,
+           "within 2 s of the job's end", "job over @%s ms, radio off @%s ms" % (t_over, t_released))
+    # The next open: its own radio session, a pull with an answer, the radio off again.
+    held = [i for i, l in enumerate(lines) if "Simulated Wi-Fi heap: 20000 bytes held" in l]
+    released = [i for i, l in enumerate(lines) if "Simulated Wi-Fi heap released" in l]
+    res.ok(len(held) >= 2 and len(held) == len(released) and held[-1] < released[-1],
+           "the next open connected Wi-Fi itself and switched it off again (every session ended with the radio "
+           "off)", "held %s released %s" % (held, released))
+    res.ok(bool(re.search(r" open book=101 http=404 ", synclog)),
+           "the third open pulled at once: the cut-off pull did not use up the 20 s limit",
+           "; ".join(l for l in synclog.splitlines() if " open " in l))
     return [res]
 
 
@@ -1097,7 +1199,8 @@ import hl_scenarios  # noqa: E402  (stage-2 scenarios h01-h11; s13 covers "Highl
 
 SCENARIOS = [s01_settings, s02_sign_in, s03_s04_jump_and_push, s05_sleep, s06_conflict, s07_open_sync_modes,
              s08_close_manual, s09_errors, s10_title_link, s11_sync_sleep, s12_highlights, s13_highlights_off,
-             s14_slow_jump, s15_heap_split, s16_heap_split_jump]
+             s14_slow_jump, s15_heap_split, s16_heap_split_jump,
+             s17_page_turn_during_sync, s18_cut_off_sync]
 SCENARIOS += hl_scenarios.HL_SCENARIOS
 
 

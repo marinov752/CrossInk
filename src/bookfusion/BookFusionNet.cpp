@@ -68,6 +68,20 @@ void simWifiHeapRelease() {
   }
 }
 
+// Simulator only, opt-in (test/bookfusion_e2e s18): CROSSINK_SIM_BF_STUCK_MS=N holds the first request of the
+// boot for N ms without looking at the cancel, as DNS and the TCP connect do on the X4 Pro. Unset: nothing.
+std::atomic<bool> simStuckDone{false};
+
+void simStuckRequest() {
+  const char* value = std::getenv("CROSSINK_SIM_BF_STUCK_MS");
+  const uint32_t ms = value && *value ? static_cast<uint32_t>(std::strtoul(value, nullptr, 10)) : 0;
+  if (ms == 0 || simStuckDone.exchange(true)) return;
+  LOG_INF(TAG, "Simulated stuck request: %u ms", static_cast<unsigned>(ms));
+  const uint32_t started = millis();
+  while (millis() - started < ms) delay(20);
+  LOG_INF(TAG, "Simulated stuck request over");
+}
+
 // Simulator only, opt-in (test/bookfusion_e2e s15): CROSSINK_SIM_BF_SESSION_PIN_BYTES=N makes one small
 // allocation that outlives the first radio session of the boot, as the reader and the network stack make while
 // the radio is up on the X4 Pro. The session policy sends it to PSRAM;
@@ -91,6 +105,8 @@ void simSessionPin() {
 // The network owner (one job at a time, or the main task between jobs) writes it; others read sessionCount.
 RadioSession session;
 std::atomic<uint32_t> sessionCount{0};
+std::atomic<bool> sessionOpenFlag{false};
+std::atomic<bool> keptRadioFlag{false};
 #ifndef SIMULATOR
 bool staticBuffersBefore = false;
 std::atomic<bool> radioPrepared{false};
@@ -185,6 +201,7 @@ void openSession() {
   session.after = HeapSample();
   session.lowest = HeapSample();
   session.open = true;
+  sessionOpenFlag.store(true, std::memory_order_release);
   ++session.id;
   sessionCount.store(session.id, std::memory_order_release);
 #ifndef SIMULATOR
@@ -221,6 +238,7 @@ void closeSession() {
   WiFiGenericClass::useStaticBuffers(staticBuffersBefore);
 #endif
   session.open = false;
+  sessionOpenFlag.store(false, std::memory_order_release);
   session.after = sampleHeap();
   LOG_INF(TAG, "Radio session %u off: largest internal block %u -> %u (lowest %u), free %u -> %u (lowest %u)",
           static_cast<unsigned>(session.id), static_cast<unsigned>(session.before.internalMaxAlloc),
@@ -288,6 +306,10 @@ int send(freeink::SecureHttpClient* session, const char* method, const char* pat
             static_cast<unsigned>(ESP.getMaxAllocHeap()));
     return kLowMemory;
   }
+#ifdef SIMULATOR
+  simStuckRequest();
+  if (abort && abort()) return kNotSent;
+#endif
   // Heap strings keep this frame small: pluginhttp::request takes std::string arguments.
   std::string url(api::kUrlBufferSize, '\0');
   if (!api::buildUrl(path, &url[0], url.size())) {
@@ -406,6 +428,11 @@ void tearDown() {
 RadioSession radioSession() { return session; }
 
 uint32_t radioSessionsThisBoot() { return sessionCount.load(std::memory_order_acquire); }
+
+bool radioSessionOpen() { return sessionOpenFlag.load(std::memory_order_acquire); }
+
+void noteRadioKept() { keptRadioFlag.store(true, std::memory_order_release); }
+bool takeKeptRadio() { return keptRadioFlag.exchange(false, std::memory_order_acq_rel); }
 
 void revokeRadio() { radioRevokedFlag.store(true, std::memory_order_release); }
 void clearRadioRevoked() { radioRevokedFlag.store(false, std::memory_order_release); }

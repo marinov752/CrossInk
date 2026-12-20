@@ -110,6 +110,30 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- Reading comes first. Turning to a page that is not laid out yet (a new chapter, or past the pages laid out so
+  far) while BookFusion had Wi-Fi on could leave the layout short of memory: the page froze, a loading message
+  appeared, the reader restarted and that sync was lost. Now the layout stops the sync at once, Wi-Fi goes off
+  (without the 5-second wait) and the page is laid out with the memory back. The reader does not restart. If a
+  layout still ran short of memory while Wi-Fi was on, it is laid out again once Wi-Fi is off instead of restarting
+  or stopping at the "last readable page". The sync runs again by itself about 5 seconds after the last page turn
+  (`open ... skip:layout` in `sync.log`, then the usual lines); a manual sync that was stopped this way is repeated
+  too.
+- BookFusion no longer starts an automatic Wi-Fi session while a page is being laid out (the check when opening a
+  book waits until the chapter's layout has stopped a few pages ahead) or while the reader is short on memory
+  (under the 44 KB a page layout needs, or the chapter's layout already waits for memory: `skip:low_memory`, tried
+  again later). Closing the book and sleeping still deliver.
+- Automatic syncs have a time limit of 30 seconds each (the check on open, the title match, the highlights step and
+  the delivery after closing a book). What was not sent stays queued for the next sync.
+- The reader no longer restarts itself when memory is fragmented after a sync (the `heap_restart` safety net is
+  removed).
+- A check on open that could not start (low memory, Wi-Fi in use by another screen, the Wi-Fi pause after a failed
+  connection) is tried again every minute while the book is open, instead of being given up for that open. A check
+  that was cut off before BookFusion answered no longer blocks the next one for 20 seconds, so reopening the book
+  right away checks again.
+- A sync that does not stop within 5 seconds (stuck while connecting) is cut off once: closing the book, sleeping
+  or opening a Wi-Fi screen right after no longer waits another 5 seconds each. When the cut-off sync has ended,
+  Wi-Fi is switched off; before, it could stay on until the next restart.
+
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so
@@ -126,10 +150,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   once and then kept (the radio and crypto hardware locks, interrupts and channels) are made at startup. The block
   is expected to be whole again once Wi-Fi is off, but the device does not prove it: `sync.log` shows, for each
   Wi-Fi session, the largest block before, right after and once it is over (`radio#N blk=before>after>settled`) and
-  the lowest free memory and largest block while Wi-Fi was on (`low=free/block`). The guarantee is the safety net:
-  if the block still comes back split and a chapter's layout waits for it (also right after a jump to a chapter
-  that is not laid out yet), the reader restarts once on the same page and skips the BookFusion check it just ran
-  (`heap_restart` in `sync.log`). While Wi-Fi is on, the memory check before each request counts the slower memory
+  the lowest free memory and largest block while Wi-Fi was on (`low=free/block`). If the block still comes back
+  split, the reader no longer restarts itself (see "Reading comes first" below): the chapter is laid out page by
+  page, and BookFusion starts no automatic Wi-Fi session while the layout waits for memory. While Wi-Fi is on, the
+  memory check before each request counts the slower memory
   the connection now uses, so the fixed send buffers do not turn a sync with a heavy book open into a low-memory
   failure.
 - Moving to a BookFusion position in a chapter that is not laid out yet now ends on the page with that position, also

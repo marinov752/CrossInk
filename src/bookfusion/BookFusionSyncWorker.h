@@ -82,6 +82,7 @@ struct NetJob {
   net::WifiResult wifiResult = net::WifiResult::Failed;
   bool lowMemory = false;  // a request was not sent: heap below the TLS floor
   bool cancelled = false;
+  bool yieldedToLayout = false;  // set by the main task: cancelled because a page layout needed the memory
   net::HeapSample heapStart;
   net::HeapSample heapMin;
   char body[api::kPositionBodyBufferSize] = {};  // request body scratch
@@ -91,6 +92,7 @@ struct NetJob {
   bool keepRadio = false;       // leave a radio this job connected up for the highlight follow-up (M6)
   bool radioKept = false;       // ... and it did
   bool inheritedRadio = false;  // this job runs on a radio kept by the previous one: tear it down at the end
+  bool manual = false;          // Highlights: the follow-up of a manual sync
 
   void wipeSecrets();
 };
@@ -118,6 +120,9 @@ class SyncWorker {
   void cancel() { cancel_.store(true, std::memory_order_release); }
   // Waits up to `timeoutMs` until no job is running. True when idle.
   bool waitIdle(uint32_t timeoutMs);
+  // Any task: the worker switches off a radio a finished job kept (net::takeKeptRadio()). A
+  // running job is not touched (cancel() it: a cancelled job keeps no radio).
+  void requestRadioOff();
 
  private:
   // DEV-2: the deepest path (the search download: readFixed's 2 KB buffer, then a TLS read) uses about 7.2 KB
@@ -132,7 +137,8 @@ class SyncWorker {
 
   StaticTask_t taskStorage_ = {};
   StackType_t stack_[kStackWords] = {};
-  TaskHandle_t taskHandle_ = nullptr;
+  std::atomic<TaskHandle_t> taskHandle_{nullptr};
+  std::atomic<bool> radioOff_{false};
   std::atomic<NetJob*> job_{nullptr};
   std::atomic<bool> done_{false};
   std::atomic<bool> cancel_{false};

@@ -121,6 +121,14 @@ struct RadioSession {
 RadioSession radioSession();
 // Sessions this boot so far (any task).
 uint32_t radioSessionsThisBoot();
+// A session is open: BookFusion has the radio on (any task).
+bool radioSessionOpen();
+
+// A radio a finished job left on for its follow-up job. Whoever takes the claim owns its
+// tear-down (or hands it to the follow-up job): the main task, or the sync worker when a page
+// layout needs the memory (SyncWorker::requestRadioOff()). Any task.
+void noteRadioKept();
+bool takeKeptRadio();
 
 // Makes the objects of the network stack that a radio session would otherwise
 // make lazily, after the Wi-Fi driver's buffers, and never free: the PHY access

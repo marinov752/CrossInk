@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,10 +36,8 @@
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "GlobalActions.h"
-#include "SilentRestart.h"
 #include "activities/RenderLock.h"
 #include "activities/home/RecentBookProgress.h"
-#include "activities/reader/BackgroundBuildMemoryGuard.h"
 #include "activities/reader/EpubReaderActivity.h"
 #include "activities/reader/EpubReaderUtils.h"
 #include "bookfusion/BookFusionHighlights.h"
@@ -58,6 +57,8 @@ namespace api = bookfusion::api;
 namespace policy = bookfusion::policy;
 
 constexpr const char* TAG = "BFSYNC";
+static_assert(bookfusion::kLayoutMinFreeBytes == MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE,
+              "the layout floor of the sync service must follow MemoryBudget");
 constexpr unsigned long kRetryMs = 1000;
 // A jump's refine waits for the chapter layout while it makes progress: a fresh chapter with an SD font and
 // hyphenation lays out page by page, seconds each, on the X4 Pro. It stops kRefineIdleMs after the last new
@@ -128,56 +129,12 @@ __attribute__((noinline)) std::unique_ptr<BookFusionPromptActivity> makeRemotePr
 
 bool wifiFailed(const NetJob& job) { return !bookfusion::net::wifiUsable(job.wifiResult); }
 
-// ---- heap restart (safety net) --------------------------------------------------------------------------------
-// Should a radio session still leave the internal heap split (enough free memory, no 32 KB block), the reader
-// would lay out every new page in the foreground, an "Indexing" screen every page or two, until a reboot. Then
-// the reader restarts once into the same page (bookFusionHeapRestart()). The reopened book skips its automatic
-// pull, so the restart cannot repeat: that pull and its highlights ran seconds before. At most once per boot
-// and book; the token below carries the book across the restart.
-constexpr unsigned long kHeapSplitHoldMs = 3000;      // a split that lasts, not a passing allocation
-constexpr unsigned long kHeapCheckMs = 500;           // the watch looks this often (a session ran, not settled)
-constexpr unsigned long kLayoutWaitSettledMs = 1000;  // a layout waiting for memory this long is settled
-constexpr uint32_t kHeapRestartMagic = 0x42464852;    // "BFHR"
-bool heapRestartUsed = false;                         // this boot restarted for the heap, or opened after one
-
-#ifdef SIMULATOR
-// The simulator restarts by re-exec: the environment carries the token as RTC memory would.
-constexpr char kHeapRestartEnv[] = "CROSSINK_SIM_BF_HEAP_RESTART";
-
-void armHeapRestart(const uint32_t pathHash) {
-  char value[16];
-  snprintf(value, sizeof(value), "%08lx", static_cast<unsigned long>(pathHash ^ kHeapRestartMagic));
-  setenv(kHeapRestartEnv, value, 1);
+void logSkip(const JobKind kind, const uint64_t bookId, const char* reason) {
+  const bookfusion::net::HeapSample heap = bookfusion::net::sampleHeap();
+  char decision[32];
+  snprintf(decision, sizeof(decision), "skip:%s", reason);
+  bookfusion::synclog::append(bookfusion::jobKindName(kind), bookId, 0, decision, heap, heap);
 }
-
-void disarmHeapRestart() { unsetenv(kHeapRestartEnv); }
-
-bool consumeHeapRestart(const uint32_t pathHash) {
-  const char* value = std::getenv(kHeapRestartEnv);
-  const bool armed = value && std::strtoul(value, nullptr, 16) == (pathHash ^ kHeapRestartMagic);
-  disarmHeapRestart();
-  return armed;
-}
-#else
-RTC_NOINIT_ATTR uint32_t heapRestartMagic;
-RTC_NOINIT_ATTR uint32_t heapRestartPathHash;
-
-void armHeapRestart(const uint32_t pathHash) {
-  heapRestartPathHash = pathHash;
-  heapRestartMagic = kHeapRestartMagic;
-}
-
-void disarmHeapRestart() {
-  heapRestartMagic = 0;
-  heapRestartPathHash = 0;
-}
-
-bool consumeHeapRestart(const uint32_t pathHash) {
-  const bool armed = heapRestartMagic == kHeapRestartMagic && heapRestartPathHash == pathHash;
-  disarmHeapRestart();
-  return armed;
-}
-#endif
 
 // Stage 2: the highlight job that follows a reader position job on the radio it kept (M6: the position
 // result is applied first, so the open jump never waits for highlights).
@@ -191,12 +148,14 @@ void startHighlightsFollowUp(const Epub& epub, OpenBook& book, const bool manual
     work = hlsync::buildReaderWork(epub, book, CLIPPINGS, manual, manual || BOOKFUSION_STORE.autoDeliveryEnabled());
   }
   const Gate gate = sync.startHighlights(std::move(work), manual);
-  if (gate != Gate::Ok && gate != Gate::Skipped) {
-    const bookfusion::net::HeapSample heap = bookfusion::net::sampleHeap();
-    char decision[24];
-    snprintf(decision, sizeof(decision), "skip:%s", bookfusion::gateName(gate));
-    bookfusion::synclog::append(bookfusion::jobKindName(JobKind::Highlights), book.bookId, 0, decision, heap, heap);
+  if (gate == Gate::Busy) {
+    // A page is being laid out (or the worker is taken): the follow-up starts once the reader has settled.
+    book.highlightsAfterLand = true;
+    book.highlightsAfterLandManual = manual;
+    book.highlightsRetryAtMs = millis() + policy::kLayoutBusyRetryMs;
+    return;
   }
+  if (gate != Gate::Ok && gate != Gate::Skipped) logSkip(JobKind::Highlights, book.bookId, bookfusion::gateName(gate));
 }
 
 // Toast text for a manual job whose Wi-Fi did not come up (nullptr: cancelled, say nothing).
@@ -223,7 +182,114 @@ void EpubReaderActivity::bookFusionToast(const char* text, const bool sticky) {
   requestUpdate();
 }
 
-void EpubReaderActivity::bookFusionCancelNetwork() { BFSYNC.cancelAndWait(); }
+// The reader closes (or restarts): nobody takes the radio of a job that does not stop in time, so it is
+// switched off once that job has ended.
+void EpubReaderActivity::bookFusionCancelNetwork() { BFSYNC.cancelAndWait(false); }
+
+// ---- reading comes first ----------------------------------------------------------------------------------
+
+EpubReaderActivity::BookFusionLayoutScope::BookFusionLayoutScope() { BFSYNC.beginLayout(); }
+EpubReaderActivity::BookFusionLayoutScope::~BookFusionLayoutScope() { BFSYNC.endLayout(); }
+
+void EpubReaderActivity::bookFusionNoteSectionLoad() {
+  bookFusionSectionRadioStamp = bookfusion::SyncService::radioStamp();
+}
+
+bool EpubReaderActivity::bookFusionRetryLayout(const int targetPage, const char* stage) {
+  if (!BFSYNC.radioTookLayoutMemory(bookFusionSectionRadioStamp)) return false;
+  LOG_INF(TAG, "Low heap during %s while BookFusion had the radio on: laying out page %d again (spine=%d), no restart",
+          stage, targetPage, currentSpineIndex);
+  // As the restarted reader would resume (restartForLowMemoryLayout()): the section again from its cache on SD,
+  // then on to the page asked for. A content position not applied yet (pendingRelayoutReposition: a BookFusion
+  // jump, a saved position) is still set and is resolved again.
+  if (targetPage >= 0 && !pendingRelayoutReposition) {
+    const int page = std::min<int>(targetPage, std::numeric_limits<uint16_t>::max());
+    nextPageNumber = page;
+    pendingPageJump = static_cast<uint16_t>(page);
+  }
+  section.reset();
+  partialRebuildAbortedForLowMemory = false;
+  requestUpdate();
+  return true;
+}
+
+void EpubReaderActivity::bookFusionReaderMemory(policy::ReaderMemory& memory) {
+  memory.foregroundLayout = BFSYNC.layoutActive();
+  memory.internalFree = ESP.getFreeHeap();
+  memory.layoutMinFree = MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE;
+  RenderLock lock(*this, RenderLock::Mode::Try);
+  if (!lock.ownsLock()) {
+    // The render task is drawing or laying out a page: look again.
+    memory.foregroundLayout = true;
+    return;
+  }
+  // As loop() decides a layout tick in the background.
+  memory.layoutWantsTick = sectionBuildWantsTick() && backgroundBuildCanUsePageBuffer();
+  memory.layoutPausedForMemory = backgroundBuildPausedForLowMemory;
+}
+
+void EpubReaderActivity::bookFusionJobYielded(NetJob& job) {
+  auto& sync = BFSYNC;
+  OpenBook* book = sync.book();
+  if (!book) return;
+  if (sync.toastSticky()) {
+    sync.clearToast();
+    requestUpdate();
+  }
+  logSkip(job.kind, book->bookId, "layout");
+  // A position job of another book (its reader closed before the job ended) is not this open's to run again.
+  const bool thisBook = job.itemCount > 0 && job.items[0].bookId == book->bookId;
+  switch (job.kind) {
+    case JobKind::OpenPull:
+      if (!thisBook) break;
+      // Its answer never came: the 20 s limit must not refuse the retry.
+      sync.notePullDropped();
+      book->pullChecked = false;
+      break;
+    case JobKind::TitleLink:
+      if (job.pathHash != book->pathHash) break;
+      if (book->manualAfterLink) {
+        book->manualAfterLink = false;
+        book->manualRetry = true;
+      } else {
+        book->pullChecked = false;
+      }
+      break;
+    case JobKind::Manual:
+      if (thisBook) book->manualRetry = true;
+      break;
+    case JobKind::Highlights:
+      // What the job sent before it stopped is applied (SyncService::takeReaderJob()); its lists are not.
+      bookfusion::hlsync::dropLists(job);
+      book->highlightsAfterLand = true;
+      book->highlightsAfterLandManual = job.manual;
+      break;
+    case JobKind::Delivery:
+      break;
+  }
+  book->quietUntilMs = (millis() + policy::kLayoutRetryMs) | 1UL;
+  book->quietSpine = currentSpineIndex;
+  book->quietPage = section ? section->currentPage : -1;
+  book->retryAtMs = millis();
+}
+
+bool EpubReaderActivity::bookFusionQuietWait(OpenBook& book) {
+  if (book.quietUntilMs == 0) return false;
+  const unsigned long now = millis();
+  const int page = section ? section->currentPage : -1;
+  if (currentSpineIndex != book.quietSpine || page != book.quietPage) {
+    // A page turn: the wait starts again.
+    book.quietSpine = currentSpineIndex;
+    book.quietPage = page;
+    book.quietUntilMs = (now + policy::kLayoutRetryMs) | 1UL;
+    return true;
+  }
+  if (!reached(now, book.quietUntilMs)) return true;
+  book.quietUntilMs = 0;
+  LOG_INF(TAG, "No page turn for %u ms: the sync a layout stopped runs again",
+          static_cast<unsigned>(policy::kLayoutRetryMs));
+  return false;
+}
 
 uint32_t EpubReaderActivity::bookFusionPageFirstSource(const int page) {
   if (!section || page < 0 || page >= section->pageCount) return UINT32_MAX;
@@ -442,15 +508,24 @@ void EpubReaderActivity::bookFusionStartOpen() {
     book.openSpine = currentSpineIndex;
     book.openPage = section ? section->currentPage : 0;
   }
-  if (consumeHeapRestart(book.pathHash)) {
-    // Reopened by the heap restart (bookFusionHeapRestart()): this book's pull and highlights ran seconds ago,
-    // and running them again could split the heap again. Closing and sleeping still deliver.
-    heapRestartUsed = true;
-    book.pullChecked = true;
-    const bookfusion::net::HeapSample heap = bookfusion::net::sampleHeap();
-    bookfusion::synclog::append(bookfusion::jobKindName(JobKind::OpenPull), book.bookId, 0, "skip:heap_restart", heap,
-                                heap);
-    return;
+  const bool wantsLink = book.identity == bookfusion::sidecar::ReadStatus::Missing;
+  const bool wantsPull = book.identity == bookfusion::sidecar::ReadStatus::Linked && book.stateReady;
+  if (BOOKFUSION_STORE.autoPullEnabled() && (wantsLink || wantsPull) && sync.automaticGate() == Gate::Ok) {
+    // Reading first: the radio takes about 40 KB of internal RAM. It waits while a page is being laid out
+    // (the layout of a chapter runs a few pages ahead of the reader, then stops) and stays off while the
+    // reader is short on memory already.
+    policy::ReaderMemory memory;
+    bookFusionReaderMemory(memory);
+    const policy::AutoStart start = policy::automaticStart(memory);
+    if (start != policy::AutoStart::Start) {
+      if (start == policy::AutoStart::WaitMemory && !book.gateSkipLogged) {
+        book.gateSkipLogged = true;
+        logSkip(JobKind::OpenPull, book.bookId, bookfusion::gateName(Gate::LowMemory));
+      }
+      book.retryAtMs =
+          millis() + (start == policy::AutoStart::WaitMemory ? policy::kLayoutRetryMs : policy::kLayoutBusyRetryMs);
+      return;
+    }
   }
   Gate gate = Gate::Skipped;
   if (book.identity == bookfusion::sidecar::ReadStatus::Missing) {
@@ -468,12 +543,19 @@ void EpubReaderActivity::bookFusionStartOpen() {
     book.retryAtMs = millis() + kRetryMs;
     return;
   }
+  if (gate == Gate::LowMemory || gate == Gate::RadioBusy || gate == Gate::WifiBackoff) {
+    // A gate that can pass later (A-M5): this open's pull is tried again, not given up. Logged once.
+    if (!book.gateSkipLogged) {
+      book.gateSkipLogged = true;
+      logSkip(JobKind::OpenPull, book.bookId, bookfusion::gateName(gate));
+    }
+    book.retryAtMs = millis() + policy::kGateRetryMs;
+    return;
+  }
   book.pullChecked = true;
+  book.gateSkipLogged = false;
   if (gate != Gate::Ok && gate != Gate::Skipped && gate != Gate::SignedOut) {
-    const bookfusion::net::HeapSample heap = bookfusion::net::sampleHeap();
-    char decision[24];
-    snprintf(decision, sizeof(decision), "skip:%s", bookfusion::gateName(gate));
-    bookfusion::synclog::append(bookfusion::jobKindName(JobKind::OpenPull), book.bookId, 0, decision, heap, heap);
+    logSkip(JobKind::OpenPull, book.bookId, bookfusion::gateName(gate));
   }
 }
 
@@ -499,16 +581,23 @@ bool EpubReaderActivity::bookFusionLoop() {
   }
   if (book->promptOpen) return false;
 
-  if (NetJob* job = sync.takeReaderJob()) {
+  NetJob* job = sync.takeReaderJob();
+  if (job && job->yieldedToLayout) {
+    // Reading first: a page layout took the radio from this job. Its work runs again later.
+    bookFusionJobYielded(*job);
+    sync.finishJob();
+    job = nullptr;
+  }
+  if (job) {
     const bool manualJob = job->kind == JobKind::Manual;
     const bool followUp = job->keepRadio && bookfusion::net::wifiUsable(job->wifiResult) && !job->cancelled;
     const bool consumed = bookFusionHandleJob(*job);
     // A jump into a chapter that is not laid out yet: the render task lays it out next. The kept radio and
-    // the highlight job's TLS session would take ~45 KB of internal heap from that layout, and a layout that
-    // runs short of heap restarts the reader (EPUB_TEXT_LAYOUT_MIN_FREE) before the jump has landed. So the
-    // radio goes off now and the follow-up starts once the jump has landed.
-    bool deferFollowUp = followUp && book->jumpRefinePending;
+    // the highlight job's TLS session would take ~45 KB of internal heap from that layout. So the radio goes
+    // off now and the follow-up starts once the jump has landed. The same while a page is being laid out.
+    bool deferFollowUp = followUp && (book->jumpRefinePending || sync.layoutActive());
 #ifdef SIMULATOR
+    // The follow-up starts on the kept radio anyway: the jump's layout then takes it back (beginLayout()).
     if (simJumpKeepsRadio()) deferFollowUp = false;
 #endif
     sync.finishJob(followUp && !deferFollowUp);
@@ -547,93 +636,15 @@ bool EpubReaderActivity::bookFusionLoop() {
     // jump (bookFusionReland()), wait until it has landed.
     if (book->jumpRefinePending || book->landPending) return false;
   }
+  // A layout stopped this open's sync: nothing starts again until the page turns have stopped.
+  if (bookFusionQuietWait(*book)) return false;
+  if (book->manualRetry && !sync.readerJobPending() && !sync.layoutActive()) {
+    book->manualRetry = false;
+    bookFusionManualSync();
+  }
   if (book->highlightsAfterLand) bookFusionStartDeferredHighlights();
   if (!book->pullChecked && reached(millis(), book->retryAtMs)) bookFusionStartOpen();
-  return bookFusionHeapRestart();
-}
-
-// The safety net above (kHeapSplitHoldMs): true when the reader is restarting. The watch is armed by each radio
-// session of this boot and looks every kHeapCheckMs, until the layout runs again after the session (it found
-// its block: nothing to rescue) or the restart is spent. `section` only under RenderLock (render() replaces it).
-bool EpubReaderActivity::bookFusionHeapRestart() {
-  auto& watch = bookFusionHeapWatch;
-  if (heapRestartUsed) return false;
-  const uint32_t sessions = bookfusion::net::radioSessionsThisBoot();
-  if (sessions == watch.settled) return false;
-  const unsigned long now = millis();
-  if (watch.checkAtMs != 0 && !reached(now, watch.checkAtMs)) return false;
-  watch.checkAtMs = (now + kHeapCheckMs) | 1UL;
-  auto& sync = BFSYNC;
-  OpenBook* book = sync.book();
-  // Everything BookFusion started is over (no job, no kept radio: the session is closed), and nothing waits
-  // to start one.
-  if (!book || !sync.idle() || bookfusion::hlsync::reconcileActive() || book->promptOpen || book->jumpRefinePending ||
-      book->landPending || book->highlightsAfterLand || book->manualSyncNext || !book->pullChecked) {
-    watch.splitSinceMs = 0;
-    return false;
-  }
-  bool split = false;
-  MemoryBudget::HeapSnapshot heap{};
-  {
-    RenderLock lock(*this, RenderLock::Mode::Try);
-    if (!lock.ownsLock()) return false;  // the next look
-    if (watch.armed != sessions) {
-      // The first look after this session: the layout's flags below may still be from before it ended.
-      watch.armed = sessions;
-      watch.splitSinceMs = 0;
-      return false;
-    }
-    if (!section || pageShownAtMs == 0) {
-      watch.splitSinceMs = 0;
-      return false;
-    }
-    // As loop() decides a layout tick: each one asks backgroundSectionBuildHasHeap() first.
-    const bool layoutTicks = sectionBuildWantsTick() &&
-                             (section->isPartial() || section->activeBuildHasCaughtReadablePages()) &&
-                             backgroundBuildCanUsePageBuffer();
-    if (layoutTicks && !backgroundBuildPausedForLowMemory) {
-      // The layout runs after the session: it had its block, the session left the heap whole.
-      watch.settled = sessions;
-      watch.splitSinceMs = 0;
-      return false;
-    }
-    // The layout of this chapter waits for heap (backgroundSectionBuildHasHeap() refused it).
-    if ((section->isBuilding() || section->isPartial()) && backgroundBuildPausedForLowMemory &&
-        !pendingRelayoutReposition && !activeFootnotePreview && footnoteDepth.load(std::memory_order_relaxed) == 0 &&
-        !automaticPageTurnActive && !quickActionsPopup.isActive()) {
-      heap = MemoryBudget::snapshot();
-      // Split, not exhausted: the free heap would do, only the block is missing.
-      split = heap.freeHeap >= MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE && !BackgroundBuildMemoryGuard::hasHeap(heap);
-    }
-  }
-  if (!split) {
-    watch.splitSinceMs = 0;
-    return false;
-  }
-  if (watch.splitSinceMs == 0) {
-    watch.splitSinceMs = now | 1UL;
-    return false;
-  }
-  if (static_cast<long>(now - watch.splitSinceMs) < static_cast<long>(kHeapSplitHoldMs)) return false;
-  heapRestartUsed = true;
-  watch.splitSinceMs = 0;
-  LOG_ERR(TAG, "Internal heap split after a BookFusion radio session (free=%u, largest=%u): restarting at this page",
-          static_cast<unsigned>(heap.freeHeap), static_cast<unsigned>(heap.maxAllocHeap));
-  const bookfusion::net::HeapSample sample = bookfusion::net::sampleHeap();
-  bookfusion::synclog::append("reader", book->bookId, 0, "heap_restart", sample, sample);
-  {
-    // As on exit: the pages laid out so far stay on SD (a partial) for the restarted reader.
-    RenderLock lock(*this);
-    if (section && section->isBuilding()) section->suspendBuild();
-  }
-  armHeapRestart(book->pathHash);
-  if (!saveProgressBeforeRestart() || !silentRestartToReader()) {
-    disarmHeapRestart();
-    LOG_ERR(TAG, "Heap restart not done: progress not saved or restart refused");
-    requestUpdate();
-    return false;
-  }
-  return true;
+  return false;
 }
 
 bool EpubReaderActivity::bookFusionHandleJob(NetJob& job) {
@@ -670,6 +681,8 @@ bool EpubReaderActivity::bookFusionHandleJob(NetJob& job) {
   const NetItem& item = job.items[0];
 
   if (wifiFailed(job)) {
+    // The pull never asked BookFusion: the next open may pull at once (A-M5).
+    sync.notePullDropped();
     const char* message = manual ? wifiFailureMessage(job) : nullptr;
     if (message) {
       bookFusionToast(message, false);
@@ -681,6 +694,7 @@ bool EpubReaderActivity::bookFusionHandleJob(NetJob& job) {
   const auto pushOutcome = static_cast<PushOutcome>(item.pushOutcome);
   const char* message = nullptr;
   if (!item.attempted) {
+    sync.notePullDropped();
     message = job.lowMemory ? tr(STR_BOOKFUSION_LOW_MEMORY) : tr(STR_BOOKFUSION_NETWORK_ERROR);
   } else if (pushOutcome == PushOutcome::NeedsRelink || item.getKind == api::ResultKind::Unauthorized) {
     sync.markNeedsRelink();
@@ -1173,50 +1187,39 @@ bool EpubReaderActivity::bookFusionReland() {
 }
 
 // The highlight follow-up of a position job that jumped into a chapter not
-// laid out yet, once the jump has landed (bookFusionLoop()). The radio went
-// off for the layout, so the job connects again.
+// laid out yet, once the jump has landed, or of a job a page layout stopped
+// (bookFusionLoop()). The radio went off for the layout, so the job connects
+// again.
 void EpubReaderActivity::bookFusionStartDeferredHighlights() {
   auto& sync = BFSYNC;
   OpenBook* book = sync.book();
   if (!book || !epub) return;
-  {
-    // The layout goes on a few pages past the landed page: the radio and the TLS session wait until it
-    // pauses there, for the same heap reason as the jump's own layout. A layout that has waited for memory
-    // for kLayoutWaitSettledMs is settled too: it gets no further until memory comes back, and the heap
-    // restart (bookFusionHeapRestart()) that brings it back waits for this follow-up.
-    RenderLock lock(*this, RenderLock::Mode::Try);
-    if (!lock.ownsLock()) return;
-    auto& watch = bookFusionHeapWatch;
-    const bool wantsTick = sectionBuildWantsTick();
-    const unsigned long now = millis();
-    if (!wantsTick || !backgroundBuildPausedForLowMemory) {
-      watch.layoutPausedSinceMs = 0;
-    } else if (watch.layoutPausedSinceMs == 0) {
-      watch.layoutPausedSinceMs = now | 1UL;
-    }
-    // Signed: a start stamped one past now (the | 1 above, on an even millisecond) reads as not yet waited.
-    if (wantsTick && (watch.layoutPausedSinceMs == 0 ||
-                      static_cast<long>(now - watch.layoutPausedSinceMs) < static_cast<long>(kLayoutWaitSettledMs))) {
-      return;
-    }
-    if (wantsTick) {
-      const bookfusion::net::HeapSample heap = bookfusion::net::sampleHeap();
-      LOG_INF(TAG, "Deferred highlights: the layout waits for memory (free=%u, largest=%u)",
-              static_cast<unsigned>(heap.internalFree), static_cast<unsigned>(heap.internalMaxAlloc));
-    }
-    watch.layoutPausedSinceMs = 0;
-  }
   const bool manual = book->highlightsAfterLandManual;
+  if (!reached(millis(), book->highlightsRetryAtMs)) return;
+  // The layout goes on a few pages past the page shown: the radio and the TLS session wait until it stops
+  // there. A layout that waits for memory gets none from an automatic follow-up (the radio would take more):
+  // it waits too, and closing the book still delivers. A manual one is the user's call.
+  policy::ReaderMemory memory;
+  bookFusionReaderMemory(memory);
+  const policy::AutoStart start = policy::automaticStart(memory);
+  if (start == policy::AutoStart::WaitLayout) return;
+  if (start == policy::AutoStart::WaitMemory && !manual) {
+    if (!book->gateSkipLogged) {
+      book->gateSkipLogged = true;
+      logSkip(JobKind::Highlights, book->bookId, bookfusion::gateName(Gate::LowMemory));
+    }
+    book->highlightsRetryAtMs = millis() + policy::kLayoutRetryMs;
+    return;
+  }
+  // Another reader job (a manual sync) has a follow-up of its own.
+  if (sync.readerJobPending()) return;
+  const Gate gate = manual ? sync.manualGate() : sync.automaticGate();
+  if (gate == Gate::Busy) return;  // the next look
   book->highlightsAfterLand = false;
   book->highlightsAfterLandManual = false;
-  // Another reader job (a manual sync) has a follow-up of its own.
-  if (!bookfusion::hlsync::wantsFollowUp(*book) || sync.readerJobPending()) return;
-  const Gate gate = manual ? sync.manualGate() : sync.automaticGate();
+  if (!bookfusion::hlsync::wantsFollowUp(*book)) return;
   if (gate != Gate::Ok) {
-    const bookfusion::net::HeapSample heap = bookfusion::net::sampleHeap();
-    char decision[24];
-    snprintf(decision, sizeof(decision), "skip:%s", bookfusion::gateName(gate));
-    bookfusion::synclog::append(bookfusion::jobKindName(JobKind::Highlights), book->bookId, 0, decision, heap, heap);
+    logSkip(JobKind::Highlights, book->bookId, bookfusion::gateName(gate));
     return;
   }
   startHighlightsFollowUp(*epub, *book, manual);

@@ -50,6 +50,10 @@ struct NetJob;
 struct NetItem;
 struct EncodedPosition;
 struct DecodedPosition;
+struct OpenBook;
+namespace policy {
+struct ReaderMemory;
+}
 }  // namespace bookfusion
 #endif
 
@@ -244,15 +248,27 @@ class EpubReaderActivity final : public Activity {
   void bookFusionEndJump(const char* landedLocalCfi);
   bool bookFusionReland();
   void bookFusionStartDeferredHighlights();
-  bool bookFusionHeapRestart();
-  // The heap restart's watch (bookFusionHeapRestart()) and the deferred highlights' wait. Main task.
-  struct BookFusionHeapWatch {
-    uint32_t armed = 0;                     // radio sessions this boot when the watch last looked (0: none)
-    uint32_t settled = 0;                   // ... when the layout last ran after a session (nothing to watch)
-    unsigned long checkAtMs = 0;            // the next look (0: now)
-    unsigned long splitSinceMs = 0;         // the heap has been split since (0: it is not)
-    unsigned long layoutPausedSinceMs = 0;  // the layout has waited for memory since (0: it does not)
-  } bookFusionHeapWatch;
+  // Reading first: a page layout takes the radio's memory back from a BookFusion sync.
+  // Render task, around a page layout in the foreground: the sync is stopped and none starts meanwhile.
+  struct BookFusionLayoutScope {
+    BookFusionLayoutScope();
+    ~BookFusionLayoutScope();
+    BookFusionLayoutScope(const BookFusionLayoutScope&) = delete;
+    BookFusionLayoutScope& operator=(const BookFusionLayoutScope&) = delete;
+  };
+  // Render task, when a section is loaded: remembers the radio sessions so far (bookFusionRetryLayout()).
+  void bookFusionNoteSectionLoad();
+  // Render task, after the layout of this section ran short of memory: true when a BookFusion radio session
+  // was on since the section was loaded. The radio is off now and render() runs again for `targetPage` (the
+  // caller returns), instead of a silent restart or the low-memory fallbacks.
+  bool bookFusionRetryLayout(int targetPage, const char* stage);
+  uint32_t bookFusionSectionRadioStamp = 0;
+  // Main task: the reader's memory state for policy::automaticStart().
+  void bookFusionReaderMemory(bookfusion::policy::ReaderMemory& memory);
+  // A page layout cancelled this job: its work runs again once the page turns have stopped.
+  void bookFusionJobYielded(bookfusion::NetJob& job);
+  // True while the retry after a layout waits (no page turn for policy::kLayoutRetryMs).
+  bool bookFusionQuietWait(bookfusion::OpenBook& book);
 #endif
   unsigned long pageShownAtMs = 0UL;
   unsigned long lastRenderCompleteMs = 0UL;

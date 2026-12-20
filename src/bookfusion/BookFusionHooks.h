@@ -23,7 +23,9 @@ void prepareAtBoot();
 void poll();
 // Stops any BookFusion network job and waits (bounded) until the radio is
 // free: silentRestartToNetwork(), WifiSelectionActivity::onEnter(), sleep.
-void cancelNetworkAndWait();
+// `callerTakesRadio` false: the caller does not use the radio next (sign-out), so
+// the radio of a job that did not stop in time is switched off once it has ended.
+void cancelNetworkAndWait(bool callerTakesRadio = true);
 // Activity::onEnter(): a screen that drives the radio itself (ESP-NOW Nearby
 // screens, the file-transfer hotspot, Calibre) cancels a running sync job
 // before it starts the radio (one radio owner at a time).
