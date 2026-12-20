@@ -249,7 +249,8 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   dates and note fingerprint and treats the list as complete. The highlight itself is not shown on the device
   (its text is too long to load) and is left unchanged on BookFusion.
 - A highlight list too large for the device is now named in `sync.log` as `list_too_large` instead of looking
-  like a partial list or a lost connection. The limits are 2000 highlights per book and a 6 MB reply. BookFusion
+  like a partial list or a lost connection (a reply over the size limit reads `http=-13 hl:list_too_large`). The
+  limits are 2000 highlights per book and a 6 MB reply. BookFusion
   sends a book's whole list in one reply and has no second page, so the device does not ask for more: imports and
   note changes from the part it read still apply, and nothing is created or deleted for that book.
 - Deleting a book's only highlight (or all of them) in a BookFusion app now reaches the device. A list in which

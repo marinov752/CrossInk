@@ -73,7 +73,8 @@ struct NetBook {
   int searchStatus = 0;    // last search: HTTP status, a negative filestatus value, net::kLowMemory, net::kNotSent
   bool listSaved = false;  // the list file holds a 2xx reply fetched after the ops
   long totalCount = -1;    // total-count header of that reply (-1 when absent or not one plain number)
-  // The search reply was larger than kMaxListBytes (its content-length said so) and was not kept.
+  // The search reply was larger than kMaxListBytes (the download stopped at the limit, or the content-length of
+  // a reply that failed on the way said so) and was not kept.
   bool listTooLarge = false;
 };
 

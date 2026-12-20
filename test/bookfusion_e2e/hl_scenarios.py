@@ -496,7 +496,10 @@ def h05_deletions(ctx):
         vb = b.clone_sd(base_c, "h05d-list-" + name, open_book=True)
         b.wait_pull_rate_limit(vb)
         items, next_id = carried(base_c, edit)
-        code, log, reqs, _ = b.run_sim(vb, routes(position, items, faults, next_id), ["6000:BACK", "12000:QUIT"],
+        # The oversize reply takes the simulator about 5 s to read up to the limit, and the check on open starts
+        # a second after the page is shown ("reading comes first"): the book stays open long enough for it.
+        script = ["10000:BACK", "16000:QUIT"] if name == "oversize" else ["6000:BACK", "12000:QUIT"]
+        code, log, reqs, _ = b.run_sim(vb, routes(position, items, faults, next_id), script,
                                        shots=[(1500, "toast")])
         common(res, log, reqs, code)
         note_reqs(res, vb, name)
@@ -508,6 +511,9 @@ def h05_deletions(ctx):
         if logged:
             res.ok(any(logged in line for line in hl_lines(vb)), "%s list: sync.log says %s" % (name, logged.strip()),
                    "; ".join(hl_lines(vb)))
+        if name == "oversize":
+            res.ok(any("http=-13 hl:list_too_large" in line for line in hl_lines(vb)),
+                   "oversize list: sync.log names the outcome list_too_large", "; ".join(hl_lines(vb)))
 
     # B2: second complete list without it -> removed, recovery line written.
     base_e = b.clone_sd(base_c, "h05e-remote-delete-2", open_book=True)

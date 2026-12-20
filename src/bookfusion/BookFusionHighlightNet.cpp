@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "BookFusionFileRequestStatus.h"
 #include "BookFusionHighlightsIo.h"
 #include "util/PluginHttp.h"
 #include "util/TaskWatchdog.h"
@@ -99,9 +100,12 @@ int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::s
     // unknown count never makes a list complete (hl::listComplete()).
     if (total) book.totalCount = hl::parseTotalCount(total->data(), total->size());
   }
-  if (status == -1 && session) {
-    // The download stops at kMaxListBytes and reports a transport failure; the reply's own length tells this
-    // apart from a lost connection. There is no second page to ask for: the outcome is logged as such.
+  if (status == filestatus::kOversize) {
+    // The download stopped at kMaxListBytes. There is no second page to ask for: the outcome is logged as such.
+    book.listTooLarge = true;
+  } else if ((status == filestatus::kTransport || status == filestatus::kIncomplete) && session) {
+    // The connection failed before the limit was reached: the reply's own length still tells a list this
+    // device cannot take from a lost connection.
     const std::string* length = session->getUniqueHeader("content-length");
     book.listTooLarge = length && hl::replyTooLarge(length->data(), length->size(), kMaxListBytes);
   }
