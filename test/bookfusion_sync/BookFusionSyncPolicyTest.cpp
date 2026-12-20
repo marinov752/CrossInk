@@ -947,3 +947,71 @@ TEST(BookFusionPolicy, ScenarioCutShortJumpDoesNotOverwriteRemote) {
   EXPECT_EQ(capturePosition(*readOn, payload(kCfiC), 3000), CaptureAction::StoredPending);
   EXPECT_EQ(decideGuard(*readOn, ResultKind::Ok, *remote), GuardAction::Post);
 }
+
+// A-M5: a pull that was cut off (a page layout took the radio, the deadline, no Wi-Fi, the reader closed) must
+// not make the 20 s limit refuse the retry or the next open.
+TEST(BookFusionPolicy, DroppedPullDoesNotUseUpTheRateLimit) {
+  auto state = makeState();
+  notePullStarted(*state, 1000);
+  ASSERT_FALSE(autoPullAllowed(*state, 1005));
+  EXPECT_TRUE(notePullDropped(*state));
+  EXPECT_EQ(state->lastPullEpoch, 0);
+  EXPECT_TRUE(autoPullAllowed(*state, 1005));
+  EXPECT_FALSE(notePullDropped(*state));  // nothing to save twice
+  // A book whose id is gone stays excluded.
+  state->notFound = true;
+  EXPECT_FALSE(autoPullAllowed(*state, 1005));
+}
+
+// Reading first: an automatic radio session starts only when the reader does not need its memory.
+TEST(BookFusionPolicy, AutomaticStartWaitsForTheReader) {
+  constexpr uint32_t kFloor = 44U * 1024U;
+  ReaderMemory idle;
+  idle.internalFree = 90000;
+  idle.layoutMinFree = kFloor;
+  EXPECT_EQ(automaticStart(idle), AutoStart::Start);
+
+  ReaderMemory foreground = idle;
+  foreground.foregroundLayout = true;
+  EXPECT_EQ(automaticStart(foreground), AutoStart::WaitLayout);
+  // ... whatever else is true.
+  foreground.layoutWantsTick = true;
+  foreground.layoutPausedForMemory = true;
+  EXPECT_EQ(automaticStart(foreground), AutoStart::WaitLayout);
+
+  ReaderMemory background = idle;
+  background.layoutWantsTick = true;
+  EXPECT_EQ(automaticStart(background), AutoStart::WaitLayout);
+  // The layout already waits for memory: the radio would take more.
+  background.layoutPausedForMemory = true;
+  EXPECT_EQ(automaticStart(background), AutoStart::WaitMemory);
+  // A pause flag left from a layout that has since stopped does not count.
+  ReaderMemory stale = idle;
+  stale.layoutPausedForMemory = true;
+  EXPECT_EQ(automaticStart(stale), AutoStart::Start);
+
+  // Short on memory already: under what one page layout needs.
+  ReaderMemory low = idle;
+  low.internalFree = kFloor - 1;
+  EXPECT_EQ(automaticStart(low), AutoStart::WaitMemory);
+  low.internalFree = kFloor;
+  EXPECT_EQ(automaticStart(low), AutoStart::Start);
+
+  EXPECT_STREQ(autoStartName(AutoStart::Start), "start");
+  EXPECT_STREQ(autoStartName(AutoStart::WaitLayout), "wait_layout");
+  EXPECT_STREQ(autoStartName(AutoStart::WaitMemory), "wait_memory");
+}
+
+// Automatic jobs have a time limit of 25-30 s, and a deadline is never 0 ("none").
+TEST(BookFusionPolicy, AutomaticJobDeadline) {
+  EXPECT_GE(kAutoJobDeadlineMs, 25000U);
+  EXPECT_LE(kAutoJobDeadlineMs, 30000U);
+  EXPECT_EQ(jobDeadline(1000, kAutoJobDeadlineMs), 1000U + kAutoJobDeadlineMs);
+  // millis() about to wrap: the sum 0 would switch the deadline off.
+  EXPECT_EQ(jobDeadline(0U - kAutoJobDeadlineMs, kAutoJobDeadlineMs), 1U);
+  EXPECT_EQ(jobDeadline(0xFFFFFFF0U, 0x20U), 0x10U);
+  // The retry delays: a few seconds after a layout, about a minute after a refused gate.
+  EXPECT_GE(kLayoutRetryMs, 3000U);
+  EXPECT_LE(kLayoutRetryMs, 10000U);
+  EXPECT_EQ(kGateRetryMs, 60000U);
+}

@@ -9,7 +9,8 @@
 //
 // Open/wake (automatic pull):
 //   load state; reconcileEdition(); if (!autoPullAllowed(state, now)) skip;
-//   notePullStarted(state, now); save; worker: [autoPushAllowed? guard GET + POST] GET;
+//   job started: notePullStarted(state, now); save; worker: [autoPushAllowed? guard GET + POST] GET;
+//   (a pull cut off before its answer was applied: notePullDropped(state); save)
 //   applyRemoteSeen(); classifyPull(state, getKind, remote):
 //     NoRemotePosition/Unchanged  -> nothing
 //     Echo                        -> applyEcho(); save
@@ -63,7 +64,46 @@ bool reconcileEdition(BookState& state, const EditionFingerprint& local);
 // previous pull, or a clock that went backwards: allowed. Manual pulls ignore
 // this check.
 bool autoPullAllowed(const BookState& state, int64_t nowEpoch);
+// Call it once the job has started: a pull that never started must not use up the 20 s.
 void notePullStarted(BookState& state, int64_t nowEpoch);
+// A started pull whose answer was never applied (cancelled for a page layout, cut off by its
+// deadline, Wi-Fi did not come up, the reader closed first): the next open or the retry may pull
+// at once. Returns true when the state changed (save it).
+bool notePullDropped(BookState& state);
+
+// ---- reading comes first ------------------------------------------------------
+// An automatic radio session takes about 40 KB of internal RAM from the reader. It starts only
+// when the reader does not need that memory: no page is being laid out in the foreground, the
+// background layout of the chapter has stopped (it runs a few pages ahead of the reader, then
+// waits), and the reader is not short on memory already.
+
+struct ReaderMemory {
+  bool foregroundLayout = false;         // the render task is laying out a page now
+  bool layoutWantsTick = false;          // the background layout still has pages to lay out near the reader
+  bool layoutPausedForMemory = false;    // ... and waits for memory
+  uint32_t internalFree = 0;             // free internal RAM now
+  uint32_t layoutMinFree = 0;            // what a page layout needs (MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE)
+};
+enum class AutoStart : uint8_t {
+  Start,
+  WaitLayout,  // a layout runs: look again soon
+  WaitMemory,  // short on memory: no radio now, look again later
+};
+const char* autoStartName(AutoStart start);
+AutoStart automaticStart(const ReaderMemory& memory);
+
+// Look again this long after a layout took the radio from a sync, counted from the last page turn.
+inline constexpr uint32_t kLayoutRetryMs = 5000;
+// ... while a layout runs.
+inline constexpr uint32_t kLayoutBusyRetryMs = 1000;
+// ... after a gate that can pass later refused the automatic job of this open (low memory, the
+// radio in use by another screen, the Wi-Fi backoff).
+inline constexpr uint32_t kGateRetryMs = 60000;
+// Time limit of one automatic job (open pull, title link, highlights, delivery after exit).
+inline constexpr uint32_t kAutoJobDeadlineMs = 30000;
+
+// millis() deadline `budgetMs` from `nowMs`. Never 0 (0 means "no deadline" to the jobs).
+uint32_t jobDeadline(uint32_t nowMs, uint32_t budgetMs);
 
 // Automatic delivery (exit to Home, sleep, the push before an automatic
 // pull): only when a push is pending and the id is not known to be gone

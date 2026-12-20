@@ -89,6 +89,36 @@ bool autoPullAllowed(const BookState& state, const int64_t nowEpoch) {
 
 void notePullStarted(BookState& state, const int64_t nowEpoch) { state.lastPullEpoch = nowEpoch > 0 ? nowEpoch : 0; }
 
+bool notePullDropped(BookState& state) {
+  if (state.lastPullEpoch == 0) return false;
+  state.lastPullEpoch = 0;
+  return true;
+}
+
+const char* autoStartName(const AutoStart start) {
+  switch (start) {
+    case AutoStart::Start:
+      return "start";
+    case AutoStart::WaitLayout:
+      return "wait_layout";
+    case AutoStart::WaitMemory:
+      return "wait_memory";
+  }
+  return "?";
+}
+
+AutoStart automaticStart(const ReaderMemory& memory) {
+  if (memory.foregroundLayout) return AutoStart::WaitLayout;
+  if (memory.layoutWantsTick) return memory.layoutPausedForMemory ? AutoStart::WaitMemory : AutoStart::WaitLayout;
+  if (memory.internalFree < memory.layoutMinFree) return AutoStart::WaitMemory;
+  return AutoStart::Start;
+}
+
+uint32_t jobDeadline(const uint32_t nowMs, const uint32_t budgetMs) {
+  const uint32_t deadline = nowMs + budgetMs;
+  return deadline == 0 ? 1 : deadline;
+}
+
 bool autoPushAllowed(const BookState& state) { return state.pending.present && !state.notFound; }
 
 const char* pullActionName(const PullAction action) {
