@@ -53,6 +53,17 @@ uint32_t nowEpoch() {
 
 // ---- state files ----------------------------------------------------------------------------------
 
+// One copy of a map (the file, its backup or its temp file) read from start to end: could it be read, and if
+// so, does its checksum hold (hl::StoredCopy).
+hl::StoredCopy readCopy(const std::string& path) {
+  if (!Storage.exists(path.c_str())) return hl::StoredCopy::Absent;
+  io::FileSource source;
+  if (!source.open(path)) return hl::StoredCopy::Unreadable;
+  const hl::StoredCopy copy = hl::checkStoredCopy(source, source.size(), &SyncFiles::crc);
+  source.close();
+  return copy;
+}
+
 // Reads b<bookId>.map. `map` is empty unless Loaded. The result tells a file that is not there from one that
 // could not be read now (Unavailable: the file may be fine), one that is damaged and one a later firmware
 // wrote (hl::MapFile); only the first may be replaced by a new map.
@@ -62,10 +73,18 @@ hl::MapFile loadMap(const uint64_t bookId, hl::Map& map) {
   SyncFiles::Reader reader(path.c_str());
   bool missing = false;
   if (reader.open(&missing) == SyncFiles::Reader::Source::None) {
-    return missing ? hl::MapFile::Missing : hl::MapFile::Damaged;
+    if (missing) return hl::MapFile::Missing;
+    // SyncFiles fails the same way for a file it could not open, a read that came back short and a wrong
+    // checksum. Only the last is damage (the file would be moved aside and the book would start over), so
+    // each copy is read once more here: a read error leaves the map where it is.
+    reader.close();
+    const hl::MapFile file = hl::unopenedMapFile(readCopy(path), readCopy(path + ".bak"), readCopy(path + ".tmp"));
+    if (file == hl::MapFile::Unavailable) LOG_ERR(TAG, "Highlight map of book %" PRIu64 ": read error", bookId);
+    return file;
   }
   uint32_t length = 0;
-  if (!reader.pod(length) || length == 0 || length > kMaxMapBytes) return hl::MapFile::Damaged;
+  if (!reader.pod(length)) return reader.atEnd() ? hl::MapFile::Damaged : hl::MapFile::Unavailable;
+  if (length == 0 || length > kMaxMapBytes) return hl::MapFile::Damaged;
   // From here the checksum of the file held: a failure to bring it into memory says nothing about the file.
   auto blob = makeUniqueNoThrow<uint8_t[]>(length);
   if (!blob || !reader.read(blob.get(), length)) return hl::MapFile::Unavailable;

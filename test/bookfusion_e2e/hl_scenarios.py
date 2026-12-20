@@ -888,8 +888,8 @@ def h12_note_editor(ctx):
 def h13_unreadable_map(ctx):
     Result, common = ctx["Result"], ctx["common_checks"]
     res = Result("h13", "A highlight map that cannot be read is never replaced by an empty one: a damaged file is "
-                        "kept aside as b<id>.map.bad; one from a later firmware stays untouched and its unsent note "
-                        "is sent once the map is readable again")
+                        "kept aside as b<id>.map.bad; one from a later firmware, or one that cannot be opened (a "
+                        "read error), stays untouched and its unsent note is sent once the map is readable again")
     ch = bfhl.chapter_texts(b.fixture_epub())
     items0 = [remote_item(8301, 2, ch[2], span(ch[2], "Para 2.12: ", 3, 7)),
               remote_item(8302, 3, ch[3], span(ch[3], "Para 3.10: ", 3, 7), note="note kept on BookFusion")]
@@ -990,6 +990,56 @@ def h13_unreadable_map(ctx):
     remote = next((i for i in bfhl.remote_items(base_d) if i["id"] == 8301), {})
     res.ok(remote.get("note") == offline, "readable again: BookFusion has the note", repr(remote.get("note")))
     no_text_leak(res, base_d, log, [offline, "note kept on BookFusion"])
+
+    # E: the file cannot be opened (a read error, not damage): it stays where it is, under its own name. The
+    # simulator runs as root of its own user namespace, so file modes do not stop it; a link to a file of the
+    # real root does (it is there, and opening it fails). The map itself waits outside the folder meanwhile.
+    base_e = b.clone_sd(base_a, "h13e-read-error", open_book=True)
+    path = seed(base_e)
+    with open(path, "rb") as f:
+        intact = f.read()
+    held = os.path.join(base_e, "held-b101.map")
+    blocker = next((c for c in ("/sys/bus/platform/drivers_probe", "/etc/shadow")
+                    if os.path.exists(c) and os.stat(c).st_uid == 0 and not os.access(c, os.R_OK)), None)
+    res.ok(blocker is not None, "read error: setup, a file that exists and cannot be opened", str(blocker))
+    os.rename(path, held)
+    os.symlink(blocker or "/nonexistent", path)
+    b.wait_pull_rate_limit(base_e)
+    items, next_id = carried(base_a)
+    try:
+        code, log, reqs, _ = b.run_sim(base_e, routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    finally:
+        untouched = os.path.islink(path) and siblings(path) == ["b101.map"]
+        found = siblings(path)
+        for name in found:
+            if os.path.islink(os.path.join(os.path.dirname(path), name)):
+                os.remove(os.path.join(os.path.dirname(path), name))
+        if untouched:
+            os.rename(held, path)  # the card answers again
+    common(res, log, reqs, code)
+    note_reqs(res, base_e, "read error")
+    res.ok(untouched and open(path, "rb").read() == intact,
+           "read error: the map file is untouched (not renamed to .bad, no new map begun)", "files: %s" % found)
+    res.ok(any("hl:skip:map_unreadable" in l for l in hl_lines(base_e)) and
+           not any("hl:map_set_aside" in l for l in hl_lines(base_e)),
+           "read error: sync.log says hl:skip:map_unreadable and not hl:map_set_aside", "; ".join(hl_lines(base_e)))
+    res.ok(not writes(hreqs(base_e)), "read error: nothing written to BookFusion",
+           str(hsummary(writes(hreqs(base_e)))))
+    res.ok(len(clips(base_e)) == 2 and not bfhl.read_recovery(base_e),
+           "read error: both clippings are still there, none was removed", str(len(clips(base_e))))
+
+    # F: the card answers again: the note typed before the read error goes out.
+    base_f = b.clone_sd(base_e, "h13f-read-again", open_book=True)
+    b.wait_pull_rate_limit(base_f)
+    items, next_id = carried(base_e)
+    code, log, reqs, _ = b.run_sim(base_f, routes(position, items, next_id=next_id), ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_f, "read again")
+    patches = [r for r in hreqs(base_f) if r["method"] == "PATCH"]
+    res.ok(len(patches) == 1 and patches[0]["path"] == "/api/user/highlights/8301" and
+           (patches[0]["json"] or {}).get("note") == offline,
+           "read again: the note typed before the read error is PATCHed to BookFusion", str(hsummary(patches)))
+    no_text_leak(res, base_f, log, [offline, "note kept on BookFusion"])
     return res
 
 

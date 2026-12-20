@@ -268,6 +268,32 @@ MapDecode Map::read(const uint8_t* data, const size_t size) {
   return MapDecode::Ok;
 }
 
+StoredCopy checkStoredCopy(ByteSource& source, const size_t size, const ChecksumFn checksum) {
+  if (size < sizeof(uint32_t)) return StoredCopy::Corrupt;
+  uint8_t buffer[128];
+  uint32_t running = 0;
+  size_t remaining = size - sizeof(uint32_t);
+  while (remaining > 0) {
+    const size_t chunk = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    if (source.read(buffer, chunk) != chunk) return StoredCopy::Unreadable;
+    running = checksum(buffer, chunk, running);
+    remaining -= chunk;
+  }
+  uint32_t stored = 0;
+  if (source.read(buffer, sizeof(stored)) != sizeof(stored)) return StoredCopy::Unreadable;
+  memcpy(&stored, buffer, sizeof(stored));
+  return stored == running ? StoredCopy::Good : StoredCopy::Corrupt;
+}
+
+MapFile unopenedMapFile(const StoredCopy file, const StoredCopy backup, const StoredCopy temp) {
+  bool corrupt = false;
+  for (const StoredCopy copy : {file, backup, temp}) {
+    if (copy == StoredCopy::Unreadable || copy == StoredCopy::Good) return MapFile::Unavailable;
+    corrupt = corrupt || copy == StoredCopy::Corrupt;
+  }
+  return corrupt ? MapFile::Damaged : MapFile::Unavailable;
+}
+
 MapOpen mapOpenPolicy(const MapFile file, const MapHeader& header, const int64_t accountId, const uint64_t bookId) {
   switch (file) {
     case MapFile::Loaded:

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 
+#include "BfhlList.h"
 #include "BfhlMap.h"
 
 using namespace bookfusion::hl;
@@ -41,6 +42,48 @@ std::string blobOf(const Map& map) {
 
 MapDecode readInto(Map& out, const std::string& blob) {
   return out.read(reinterpret_cast<const uint8_t*>(blob.data()), blob.size());
+}
+
+// A stored copy: the payload followed by its checksum, as the firmware writes it. The checksum here is a
+// plain sum; the firmware passes its own.
+uint32_t sumOf(const void* data, const size_t length, uint32_t running) {
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < length; ++i) running = running * 31u + bytes[i];
+  return running;
+}
+
+std::string storedCopy(const std::string& payload) {
+  const uint32_t sum = sumOf(payload.data(), payload.size(), 0);
+  std::string file = payload;
+  file.append(reinterpret_cast<const char*>(&sum), sizeof(sum));
+  return file;
+}
+
+// A card that stops answering after `goodBytes` bytes: the read comes back short.
+class FailingSource final : public ByteSource {
+ public:
+  FailingSource(const std::string& file, const size_t goodBytes) : file_(file), good_(goodBytes) {}
+  size_t read(uint8_t* buffer, const size_t size) override {
+    const size_t left = good_ > at_ ? good_ - at_ : 0;
+    const size_t n = size < left ? size : left;
+    std::memcpy(buffer, file_.data() + at_, n);
+    at_ += n;
+    return n;
+  }
+  bool seek(const uint32_t offset) override {
+    at_ = offset;
+    return true;
+  }
+
+ private:
+  const std::string& file_;
+  size_t good_;
+  size_t at_ = 0;
+};
+
+StoredCopy check(const std::string& file, const size_t goodBytes) {
+  FailingSource source(file, goodBytes);
+  return checkStoredCopy(source, file.size(), &sumOf);
 }
 
 }  // namespace
@@ -130,6 +173,61 @@ TEST(BfhlMapFile, AnUnreadableMapIsNeverWritable) {
   EXPECT_TRUE(mapWritable(MapOpen::StartOver));
   EXPECT_FALSE(mapWritable(MapOpen::SetAside));
   EXPECT_FALSE(mapWritable(MapOpen::Refuse));
+}
+
+// Review finding (2026-12-20, second pass): a read that fails while the file is checked is not damage. Only a
+// copy that was read to its last byte and whose checksum does not match is.
+TEST(BfhlMapFile, AReadErrorWhileCheckingACopyIsNotDamage) {
+  const std::string file = storedCopy(std::string(700, 'm') + blobOf(sample()));
+  EXPECT_EQ(check(file, file.size()), StoredCopy::Good);
+  for (const size_t good : {size_t{0}, size_t{1}, size_t{127}, size_t{128}, size_t{300}, file.size() - 5,
+                            file.size() - 4, file.size() - 1}) {
+    EXPECT_EQ(check(file, good), StoredCopy::Unreadable) << good;
+  }
+  std::string flipped = file;
+  flipped[40] = static_cast<char>(flipped[40] ^ 0x01);
+  EXPECT_EQ(check(flipped, flipped.size()), StoredCopy::Corrupt);
+  flipped = file;
+  flipped.back() = static_cast<char>(flipped.back() ^ 0x80);
+  EXPECT_EQ(check(flipped, flipped.size()), StoredCopy::Corrupt);
+  // Too short to hold a checksum: a torn file, whatever the read says.
+  EXPECT_EQ(check(std::string("abc"), 3), StoredCopy::Corrupt);
+  EXPECT_EQ(check(std::string(), 0), StoredCopy::Corrupt);
+  // A payload of no bytes with its checksum is a valid (empty) copy.
+  EXPECT_EQ(check(storedCopy(std::string()), 4), StoredCopy::Good);
+}
+
+// What a map that could not be opened is, from its copies (the file, its backup, its temp file). It is damaged,
+// and so may be moved aside, only when every copy on the card was read in full and failed its checksum.
+TEST(BfhlMapFile, AMapIsDamagedOnlyWhenEveryCopyWasReadAndFailedItsChecksum) {
+  using C = StoredCopy;
+  EXPECT_EQ(unopenedMapFile(C::Corrupt, C::Absent, C::Absent), MapFile::Damaged);
+  EXPECT_EQ(unopenedMapFile(C::Corrupt, C::Corrupt, C::Absent), MapFile::Damaged);
+  EXPECT_EQ(unopenedMapFile(C::Corrupt, C::Corrupt, C::Corrupt), MapFile::Damaged);
+  EXPECT_EQ(unopenedMapFile(C::Absent, C::Corrupt, C::Absent), MapFile::Damaged);
+  EXPECT_EQ(unopenedMapFile(C::Absent, C::Absent, C::Corrupt), MapFile::Damaged);
+  const C all[] = {C::Absent, C::Unreadable, C::Corrupt, C::Good};
+  for (const C file : all) {
+    for (const C backup : all) {
+      for (const C temp : all) {
+        const MapFile result = unopenedMapFile(file, backup, temp);
+        const bool unread = file == C::Unreadable || backup == C::Unreadable || temp == C::Unreadable;
+        // A good copy that the open did not get a moment ago: that open hit a read error.
+        const bool good = file == C::Good || backup == C::Good || temp == C::Good;
+        const bool none = file == C::Absent && backup == C::Absent && temp == C::Absent;
+        if (unread || good || none) {
+          EXPECT_EQ(result, MapFile::Unavailable)
+              << static_cast<int>(file) << static_cast<int>(backup) << static_cast<int>(temp);
+          EXPECT_EQ(mapOpenPolicy(result, MapHeader{}, 5, 11), MapOpen::Refuse);
+        } else {
+          EXPECT_EQ(result, MapFile::Damaged);
+        }
+        // Never "missing": the open saw a file, so nothing here may start a new map.
+        EXPECT_NE(result, MapFile::Missing);
+        EXPECT_NE(result, MapFile::Loaded);
+      }
+    }
+  }
 }
 
 // M3 check at the end of a sliced reconcile: its result is saved only over the very file it started from.

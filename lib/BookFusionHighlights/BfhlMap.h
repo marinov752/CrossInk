@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "BfhlList.h"
 #include "BfhlTypes.h"
 
 namespace bookfusion {
@@ -90,7 +91,7 @@ enum class MapFile : uint8_t {
   Loaded,       // read and parsed
   Missing,      // no file, no backup, no temp file
   Unavailable,  // could not be read now (no memory, a read error): the file may be fine
-  Damaged,      // the file and its backup fail their checksum, or the content does not parse
+  Damaged,      // every copy on the card was read in full and fails its checksum, or the content does not parse
   Unsupported,  // MapDecode::Unsupported
 };
 enum class MapOpen : uint8_t {
@@ -99,6 +100,23 @@ enum class MapOpen : uint8_t {
   SetAside,   // damaged: move the file out of the way under another name first, then stop; never overwrite it
   Refuse,     // leave everything as it is: nothing is read from it, nothing is written
 };
+// One stored copy of the map (the file, its ".bak" or its ".tmp"), read from the first byte to the last.
+enum class StoredCopy : uint8_t {
+  Absent,      // no such file
+  Unreadable,  // it could not be opened, or a read came back short: this says nothing about the bytes on the card
+  Corrupt,     // every byte was read and the checksum at the end does not match (or it is too short to have one)
+  Good,        // every byte was read and the checksum matches
+};
+// The checksum the storage layer uses (SyncFiles::crc): the running value over more bytes.
+using ChecksumFn = uint32_t (*)(const void* data, size_t length, uint32_t running);
+// Reads a copy of `size` bytes from its start: the payload, then its 4-byte checksum (as SyncFiles writes it).
+StoredCopy checkStoredCopy(ByteSource& source, size_t size, ChecksumFn checksum);
+// A map the storage layer would not open although a file of it is there. That open fails the same way for a
+// file it could not read and for one whose checksum is wrong, so the copies are read again one by one and
+// this says what the map is: Damaged only when every copy that is there was read in full and is Corrupt. Any
+// copy that could not be read, a good copy (the open hit an error a moment ago), or no copy at all (the card
+// does not answer the same twice) is Unavailable: the files stay where they are.
+MapFile unopenedMapFile(StoredCopy file, StoredCopy backup, StoredCopy temp);
 MapOpen mapOpenPolicy(MapFile file, const MapHeader& header, int64_t accountId, uint64_t bookId);
 // The caller holds a map it may change and save.
 inline bool mapWritable(const MapOpen open) { return open == MapOpen::Use || open == MapOpen::StartOver; }
