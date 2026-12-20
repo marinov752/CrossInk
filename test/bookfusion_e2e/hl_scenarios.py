@@ -481,10 +481,14 @@ def h05_deletions(ctx):
            "list 1 without %d: clipping kept, missCount=1" % gone, "%d clippings; %s" % (
                len(clips(base_c)), e and (e["state"], e["missCount"])))
 
-    # Failed, partial and suspicious lists from that state: nothing may be removed.
-    for name, faults, edit in (("500", {"search_status": 500}, drop_gone),
-                               ("truncated", {"total_count": 99}, drop_gone),
-                               ("empty", None, lambda items_: [])):
+    # Failed, partial and suspicious lists from that state: nothing may be removed. A list that was cut off or
+    # is over the size limit is logged with its own status (-14 incomplete, -13 oversize), not a bare -1.
+    for name, faults, edit, logged in (("500", {"search_status": 500}, drop_gone, "http=500 "),
+                                       ("truncated", {"total_count": 99}, drop_gone, None),
+                                       ("empty", None, lambda items_: [], None),
+                                       ("cut", {"search_cut_after": 30}, drop_gone, "http=-14 "),
+                                       ("oversize", {"search_pad_bytes": 6 * 1024 * 1024 + 4096}, drop_gone,
+                                        "http=-13 ")):
         vb = b.clone_sd(base_c, "h05d-list-" + name, open_book=True)
         b.wait_pull_rate_limit(vb)
         items, next_id = carried(base_c, edit)
@@ -497,6 +501,9 @@ def h05_deletions(ctx):
                "%s list: nothing removed, nothing written to BookFusion, no recovery line" % name,
                "%d clippings, missCount %s, recovery %d, writes %s" % (
                    len(clips(vb)), e and e["missCount"], len(bfhl.read_recovery(vb)), hsummary(writes(hreqs(vb)))))
+        if logged:
+            res.ok(any(logged in line for line in hl_lines(vb)), "%s list: sync.log says %s" % (name, logged.strip()),
+                   "; ".join(hl_lines(vb)))
 
     # B2: second complete list without it -> removed, recovery line written.
     base_e = b.clone_sd(base_c, "h05e-remote-delete-2", open_book=True)

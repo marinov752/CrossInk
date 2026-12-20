@@ -171,3 +171,7 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - The support information export shows the version of a release of this fork (for example 2.0.0.1) instead of
   "unknown".
 - The highlight line in `sync.log` (`hl:push ...`) is no longer cut short when the counts are large.
+- `sync.log` now tells why a highlight list request failed instead of a bare `http=-1`: `-11` no connection, `-12`
+  the SD card refused the file, `-13` the list is over the size limit, `-14` the connection ended before the whole
+  list arrived, `-15` stopped (sleep, cancel or out of time); `-1` stays for other connection errors. The firmware
+  log adds the time taken and the bytes received.

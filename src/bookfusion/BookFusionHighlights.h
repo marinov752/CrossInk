@@ -62,7 +62,7 @@ struct NetBook {
   bool push = false;      // search, scan, then run the ops of `work`
   bool keepList = false;  // the reader reconciles from the list file afterwards
   hl::BookPush work;
-  int searchStatus = 0;    // last search: HTTP status, -1 transport, net::kLowMemory, net::kNotSent
+  int searchStatus = 0;    // last search: HTTP status, a negative filestatus value, net::kLowMemory, net::kNotSent
   bool listSaved = false;  // the list file holds a 2xx reply fetched after the ops
   long totalCount = -1;    // total-count header of that reply (-1 when absent)
 };

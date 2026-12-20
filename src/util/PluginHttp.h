@@ -88,6 +88,8 @@ int request(freeink::SecureHttpClient* session, const std::string& url, const st
             uint32_t timeoutMs = 30000);
 
 // Same request, body streamed to a file on SD instead of DRAM.
+// CrossInk BookFusion builds: a failure returns one of the negative values of
+// bookfusion/BookFusionFileRequestStatus.h (connect, SD write, oversize, incomplete, aborted) instead of -1.
 int requestToFile(freeink::SecureHttpClient* session, const std::string& url, const std::string& method,
                   const std::string& body, const Headers& headers, const char* destPath, size_t maxResponse,
                   const std::function<bool()>& shouldAbort = nullptr, uint32_t timeoutMs = 30000);
