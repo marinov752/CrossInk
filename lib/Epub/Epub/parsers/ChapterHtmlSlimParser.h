@@ -471,6 +471,8 @@ class ChapterHtmlSlimParser {
   const std::deque<std::pair<std::string, uint16_t>>& getAnchors() const { return anchorData; }
   bool wasLowMemoryFallbackTriggered() const { return lowMemoryImageFallback; }
   bool wasLowMemoryAbortTriggered() const { return lowMemoryAbort; }
+  // An XML error before </html> ended the chapter early (finishParse() then adds the warning page).
+  bool wasMalformedMarkupTruncated() const { return malformedMarkupTruncated; }
 
   // Byte progress of the in-flight parse, used to estimate a still-building section's total page
   // count (a giant single-spine book never fully lays out, so its real count is unknown). Valid

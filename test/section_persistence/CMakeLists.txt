@@ -1,6 +1,7 @@
 add_executable(SectionPersistenceTest
   SectionPersistenceTest.cpp
   EpubProgressPersistenceTest.cpp
+  SectionHtmlCacheTest.cpp
   SectionPersistenceLinkStubs.cpp
   ${REPO_ROOT}/lib/Epub/Epub/Section.cpp
   ${REPO_ROOT}/lib/Epub/Epub/css/CssParser.cpp

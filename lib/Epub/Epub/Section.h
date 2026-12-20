@@ -72,6 +72,11 @@ class Section {
     uint32_t smoothedAtConsumed = 0;
     // Staging buffer for page serialization (see onPageComplete()).
     std::unique_ptr<uint8_t[]> pageWriteBuffer;
+    // The parse reads a content/<n>.html that an earlier session extracted (not this build).
+    // If its markup breaks off, buildSomeMore() extracts it again once (restartBuildWithFreshHtml()).
+    bool htmlFromCache = false;
+    bool preview = false;
+    ReaderRenderSpec spec;
   };
   std::unique_ptr<BuildContext> build_;
   // createSectionFile()'s staging buffer while that full build runs; it owns the
@@ -103,6 +108,15 @@ class Section {
   uint32_t onPageComplete(std::unique_ptr<Page> page);
   bool ensureBuildFileOpen();
   bool finalizeBuild();
+  // One full build. With healRequested, a cached HTML whose markup breaks off is not laid out
+  // with the "Chapter incomplete" page: the HTML and layout are deleted, *healRequested is set
+  // and false returned, so createSectionFile() extracts it again (verified) and builds once more.
+  bool createSectionFileOnce(const ReaderRenderSpec& spec, const std::function<void()>& popupFn,
+                             bool* imagesWereSuppressed, bool* layoutAbortedForLowMemory,
+                             SectionBuildOptions buildOptions, bool* healRequested);
+  // Incremental counterpart: drops the active build, its layout and the cached HTML, then starts
+  // over from a fresh, verified extraction.
+  bool restartBuildWithFreshHtml();
   // Write the LUTs/anchor map (and, for a partial, the watermark trailer), patch the
   // header, stamp the version byte, and swap the tmp .bin over filePath.
   bool commitBuildFile(uint8_t version, uint32_t bytesConsumed, uint32_t totalBytes);
