@@ -110,6 +110,61 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- Pictures left out of a chapter because memory was low come back. The layout of such a chapter (without its
+  pictures) used to be kept on the SD card for good, so the pictures stayed missing until the book's cache was
+  cleared. It is now marked, and the next time the chapter is opened with enough memory it is laid out again with
+  its pictures, once. The reader stays at the same place in the text; the page can start a few lines earlier,
+  because the pictures move the page breaks. While memory stays low the chapter opens as before, without waiting.
+
+- PNG and GIF pictures are no longer left out of chapters after a BookFusion sync. On the X4 Pro a Wi-Fi session
+  leaves the largest free block of fast memory at about 31 KB until the next restart, and a PNG or GIF was laid
+  out and drawn only with a 48 KB (44 KB) block of it, so every such picture of a chapter laid out afterwards was
+  missing. That block is the picture's decoder and the buffer used to read it from the EPUB, and on the X4 Pro
+  both come from the extra memory (PSRAM). The check now asks the extra memory for the block and the fast memory
+  only for the small rest, as it already did for JPEG. Other devices keep the old check.
+
+- Unsent work is no longer left waiting for the next sleep. Opening File Transfer (or another screen that uses
+  the radio) right after closing a book cuts that sync off, and File Transfer restarts the device, so the
+  position stayed on the device until the next sleep or book close. Now the Home screen looks for unsent
+  positions and highlight changes each time it comes to the front, which includes the first Home screen after a
+  restart, and sends them. It does this at most once a minute, and it leaves a position that BookFusion holds
+  back because another device wrote a newer one (that is settled when the book is opened).
+- A jump to the BookFusion position that stops a few pages early is finished later. When the chapter's layout
+  made no progress for 20 seconds, the page shown was recorded as the place of the BookFusion position, so the
+  book stayed a few pages early and never corrected itself. Now the jump stays open: closing the book on that
+  page sends nothing and the next open goes to the BookFusion position again. Turning a page ends it, and the
+  page read on to is sent as usual. The page turn ends it on the SD card at once, so a reader that stops
+  without closing the book (a crash, a restart, an empty battery) no longer goes back to the BookFusion position
+  on the next open after you read on.
+- Reading comes first. Turning to a page that is not laid out yet (a new chapter, or past the pages laid out so
+  far) while BookFusion had Wi-Fi on could leave the layout short of memory: the page froze, a loading message
+  appeared, the reader restarted and that sync was lost. Now the layout stops the sync at once and the page is laid out
+  with the memory back as soon as Wi-Fi is off: normally well under a second. A sync stuck while connecting
+  cannot be stopped at once: the page then waits up to 10 seconds for Wi-Fi to go off (a second time, up to 10
+  seconds more, if that layout still ran short). The reader does not restart. If a
+  layout still ran short of memory while Wi-Fi was on, it is laid out again once Wi-Fi is off instead of restarting
+  or stopping at the "last readable page". The sync runs again by itself about 5 seconds after the last page turn
+  (`open ... skip:layout` in `sync.log`, then the usual lines); a manual sync that was stopped this way is repeated
+  too.
+- BookFusion no longer starts an automatic Wi-Fi session while a page is being laid out (the check when opening a
+  book waits until the chapter's layout has stopped a few pages ahead) or while the reader is short on memory
+  (under the 44 KB a page layout needs, or the chapter's layout already waits for memory: `skip:low_memory`, tried
+  again later). Closing the book and sleeping still deliver.
+- Home looks for unsent work at most once a minute also when what is queued cannot be sent automatically (a
+  book whose highlight deliveries failed 3 times waits for its next open or a manual sync). Before, every return
+  to Home read the queue from the SD card again.
+- Automatic syncs have a time limit of 30 seconds each (the check on open, the title match, the highlights step and
+  the delivery after closing a book). What was not sent stays queued for the next sync.
+- The reader no longer restarts itself when memory is fragmented after a sync (the `heap_restart` safety net is
+  removed).
+- A check on open that could not start (low memory, Wi-Fi in use by another screen, the Wi-Fi pause after a failed
+  connection) is tried again every minute while the book is open, instead of being given up for that open. A check
+  that was cut off before BookFusion answered no longer blocks the next one for 20 seconds, so reopening the book
+  right away checks again.
+- A sync that does not stop within 5 seconds (stuck while connecting) is cut off once: closing the book, sleeping
+  or opening a Wi-Fi screen right after no longer waits another 5 seconds each. When the cut-off sync has ended,
+  Wi-Fi is switched off; before, it could stay on until the next restart.
+
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so
@@ -126,10 +181,10 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
   once and then kept (the radio and crypto hardware locks, interrupts and channels) are made at startup. The block
   is expected to be whole again once Wi-Fi is off, but the device does not prove it: `sync.log` shows, for each
   Wi-Fi session, the largest block before, right after and once it is over (`radio#N blk=before>after>settled`) and
-  the lowest free memory and largest block while Wi-Fi was on (`low=free/block`). The guarantee is the safety net:
-  if the block still comes back split and a chapter's layout waits for it (also right after a jump to a chapter
-  that is not laid out yet), the reader restarts once on the same page and skips the BookFusion check it just ran
-  (`heap_restart` in `sync.log`). While Wi-Fi is on, the memory check before each request counts the slower memory
+  the lowest free memory and largest block while Wi-Fi was on (`low=free/block`). If the block still comes back
+  split, the reader no longer restarts itself (see "Reading comes first" below): the chapter is laid out page by
+  page, and BookFusion starts no automatic Wi-Fi session while the layout waits for memory. While Wi-Fi is on, the
+  memory check before each request counts the slower memory
   the connection now uses, so the fixed send buffers do not turn a sync with a heavy book open into a low-memory
   failure.
 - Moving to a BookFusion position in a chapter that is not laid out yet now ends on the page with that position, also

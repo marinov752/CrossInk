@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "BookFusionLayoutConfig.h"
 #include "Epub.h"
 #include "EpubRenderMode.h"
 #include "ReaderRenderSpec.h"
@@ -108,6 +109,11 @@ class Section {
   // Builds write here and are swapped over filePath only on commit, so a prior
   // partial/finalized file stays readable while a rebuild is in progress.
   std::string binTmpPath() const { return filePath + ".part"; }
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: marker beside a finished layout that was built while images were left out for low memory.
+  std::string imagesLeftOutMarkerPath() const { return filePath + ".noimg"; }
+  void noteImagesLeftOut(bool leftOut) const;
+#endif
   std::unique_ptr<Page> loadPageAt(int page) const;
   std::optional<uint32_t> getTextOffsetForPage(uint16_t page, bool reference, uint32_t* textLength) const;
   // Read a page already laid out by the in-progress build (page < build LUT size), from
@@ -141,6 +147,12 @@ class Section {
   uint32_t publisherBodyFontFamily();
 #endif
   bool lastBuildImagesWereSuppressed() const { return lastImagesWereSuppressed_; }
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork: the finished layout on the card has no images because memory was too low when it was built
+  // (the parser leaves out every image of the chapter from the first one it cannot admit). Upstream keeps such a
+  // layout for good; the reader lays the chapter out again once memory admits images (EpubReaderActivity).
+  bool cachedLayoutLacksImages() const;
+#endif
   bool lastBuildLayoutAbortedForLowMemory() const { return lastLayoutAbortedForLowMemory_; }
   bool isBuilding() const { return static_cast<bool>(build_); }
   bool isBuildComplete() const { return buildComplete_; }

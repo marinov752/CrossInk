@@ -9,7 +9,8 @@
 //
 // Open/wake (automatic pull):
 //   load state; reconcileEdition(); if (!autoPullAllowed(state, now)) skip;
-//   notePullStarted(state, now); save; worker: [autoPushAllowed? guard GET + POST] GET;
+//   job started: notePullStarted(state, now); save; worker: [autoPushAllowed? guard GET + POST] GET;
+//   (a pull cut off before its answer was applied: notePullDropped(state); save)
 //   applyRemoteSeen(); classifyPull(state, getKind, remote):
 //     NoRemotePosition/Unchanged  -> nothing
 //     Echo                        -> applyEcho(); save
@@ -63,7 +64,91 @@ bool reconcileEdition(BookState& state, const EditionFingerprint& local);
 // previous pull, or a clock that went backwards: allowed. Manual pulls ignore
 // this check.
 bool autoPullAllowed(const BookState& state, int64_t nowEpoch);
+// Call it once the job has started: a pull that never started must not use up the 20 s.
 void notePullStarted(BookState& state, int64_t nowEpoch);
+// A started pull whose answer was never applied (cancelled for a page layout, cut off by its
+// deadline, Wi-Fi did not come up, the reader closed first): the next open or the retry may pull
+// at once. Returns true when the state changed (save it).
+bool notePullDropped(BookState& state);
+
+// ---- reading comes first ------------------------------------------------------
+// An automatic radio session takes about 40 KB of internal RAM from the reader. It starts only
+// when the reader does not need that memory: no page is being laid out in the foreground, the
+// background layout of the chapter has stopped (it runs a few pages ahead of the reader, then
+// waits), and the reader is not short on memory already.
+
+struct ReaderMemory {
+  bool foregroundLayout = false;         // the render task is laying out a page now
+  bool layoutWantsTick = false;          // the background layout still has pages to lay out near the reader
+  bool layoutPausedForMemory = false;    // ... and waits for memory
+  uint32_t internalFree = 0;             // free internal RAM now
+  uint32_t layoutMinFree = 0;            // what a page layout needs (MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE)
+};
+enum class AutoStart : uint8_t {
+  Start,
+  WaitLayout,  // a layout runs: look again soon
+  WaitMemory,  // short on memory: no radio now, look again later
+};
+const char* autoStartName(AutoStart start);
+AutoStart automaticStart(const ReaderMemory& memory);
+
+// Look again this long after a layout took the radio from a sync, counted from the last page turn.
+inline constexpr uint32_t kLayoutRetryMs = 5000;
+// ... while a layout runs.
+inline constexpr uint32_t kLayoutBusyRetryMs = 1000;
+// ... after a gate that can pass later refused the automatic job of this open (low memory, the
+// radio in use by another screen, the Wi-Fi backoff).
+inline constexpr uint32_t kGateRetryMs = 60000;
+// Time limit of one automatic job (open pull, title link, highlights, delivery after exit).
+inline constexpr uint32_t kAutoJobDeadlineMs = 30000;
+
+// millis() deadline `budgetMs` from `nowMs`. Never 0 (0 means "no deadline" to the jobs).
+uint32_t jobDeadline(uint32_t nowMs, uint32_t budgetMs);
+
+// ---- images left out for low memory ---------------------------------------------
+// When memory is too low for an image while a chapter is laid out, the layout leaves out every
+// image of the chapter from there on, and the finished layout is kept on the SD card. It is
+// marked (Section::cachedLayoutLacksImages()), and the chapter is laid out again the next time
+// it is opened with memory for images, so they return instead of staying missing. Reading comes
+// first: never when the page to show is only known as a page number of the old layout (it would
+// move), not twice in a row for one chapter, and only with memory for a whole layout.
+
+struct ImageRestore {
+  bool layoutLacksImages = false;  // the finished layout on the card was built without its images
+  bool alreadyTried = false;       // the last chapter laid out again for this is this one
+  bool pageFromOldLayout = false;  // the page to show is a page number of that layout
+  bool imageAdmitted = false;      // memory admits an image now
+  uint32_t internalFree = 0;       // free internal RAM now
+  uint32_t largestBlock = 0;       // ... and its largest block
+  uint32_t layoutMinFree = 0;      // what a layout that is not needed for reading asks for
+  uint32_t layoutMinBlock = 0;     //   (MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE, the layout floor)
+};
+// True when the chapter should be laid out again now to get its images back.
+bool restoreImagesNow(const ImageRestore& restore);
+
+// ---- unsent work ----------------------------------------------------------------
+// A delivery cut short (File Transfer restarts the device, a radio screen takes the radio, the
+// server did not answer) leaves its work on the SD card, but the request to deliver it is gone.
+// So unsent work is looked for whenever Home comes to the front, which includes the first Home
+// after a boot.
+
+// Not again within this long of the last delivery of this boot that ran to its end (going to and
+// fro between Home and another screen must not start a radio session each time).
+inline constexpr uint32_t kHomeResendMinMs = 60000;
+
+struct HomeResend {
+  bool homeInFront = false;        // now
+  bool homeWasInFront = false;     // at the last look
+  bool deliveryRequested = false;  // a delivery is asked for already (the reader closed)
+  bool deliveryRunning = false;    // ... or runs now
+  uint32_t nowMs = 0;
+  uint32_t lastDeliveryMs = 0;  // when the last delivery of this boot ended (0: none, or it was cut off)
+};
+// True when Home just came to the front and unsent work should be looked for.
+bool homeResendDue(const HomeResend& resend);
+// A pending push that look counts as unsent work: one an automatic delivery may send, and not one
+// held back by a conflict (only opening the book settles that).
+bool homeResendWanted(const BookState& state);
 
 // Automatic delivery (exit to Home, sleep, the push before an automatic
 // pull): only when a push is pending and the id is not known to be gone
@@ -164,10 +249,19 @@ void noteJumpStarted(BookState& state);
 // nothing to record (the user turned a page or left the chapter first, so
 // their page is captured as usual). Returns true when the state changed.
 bool noteJumpLanded(BookState& state, const char* landedLocalCfi);
-// Capture rule while a jump of an earlier session never landed (landPending
-// on open): the page shown is not a reading position unless the user turned a
-// page in this open. True = skip the capture; on false with landPending set,
-// the caller ends it with noteJumpLanded(state, nullptr) and captures.
+// The layout stalled before the jump's target page was laid out (no new page
+// for a while): the page shown is short of the target and is not recorded as
+// the landing. The jump stays open (landPending kept: save the state). Closing
+// the book there pushes nothing and the next open goes to syncedCfi again; a
+// page turn ends it (unlandedJumpBlocksCapture()). Returns true when it stays
+// open. False (a push captured since, or no agreed position): the landing is
+// ended with nothing recorded, as noteJumpLanded(state, nullptr) does.
+bool noteJumpStalled(BookState& state);
+// Capture rule while a jump never landed (landPending: cut short in an earlier
+// session, or stalled in this one): the page shown is not a reading position
+// unless the user turned a page since. True = skip the capture; on false with
+// landPending set, the caller ends it with noteJumpLanded(state, nullptr) and
+// captures.
 bool unlandedJumpBlocksCapture(const BookState& state, bool userTurnedPage);
 // Rule 6 (Stay here): remoteUpdatedAt = updated_at, conflict cleared, and the
 // agreed position is cleared (syncedCfi/syncedLocalCfi) so the local position

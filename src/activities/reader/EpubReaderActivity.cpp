@@ -6760,6 +6760,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   // the RTC token marks the resumed attempt so it proceeds through the fallbacks.
   const auto restartForLowMemoryLayout = [this](const int targetPage, const int savedPage, const int pageCount,
                                                 const char* stage) {
+#if CROSSINK_BOOKFUSION
+    // Reading first: a BookFusion radio session took the memory this layout ran short of. The radio is off
+    // now, so the page is laid out again right here: no restart (true: the caller leaves render()).
+    if (bookFusionRetryLayout(targetPage, stage)) return true;
+#endif
     if (lowMemoryPartialRestartAttempted || targetPage < 0 || targetPage >= std::numeric_limits<uint16_t>::max() ||
         currentSpineIndex < 0 || currentSpineIndex > std::numeric_limits<uint16_t>::max()) {
       return false;
@@ -6855,6 +6860,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     bool safeModeBuildSucceeded = false;
     partialRebuildStartFailed = false;
     partialRebuildAbortedForLowMemory = false;
+#if CROSSINK_BOOKFUSION
+    bookFusionNoteSectionLoad();
+#endif
     auto loadSectionWithFont = [&](const int fontId, const EpubRenderMode renderMode) {
       const std::string cacheSuffix = buildingFootnotePreview
                                           ? footnotePreviewCacheSuffix(renderMode, pendingFootnotePreviewAnchor)
@@ -6887,6 +6895,14 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       section.reset();
       loadedSection = false;
     }
+#if CROSSINK_BOOKFUSION
+    // CrossInk fork: this layout was built while memory was too low for the chapter's images. Lay the chapter
+    // out again now that they fit (before the cached page count is dropped: it places the page afterwards).
+    if (loadedSection && !buildingFootnotePreview && bookFusionRestoreImages()) {
+      section.reset();
+      loadedSection = false;
+    }
+#endif
     if (loadedSection && !pendingRelayoutReposition) {
       cachedChapterTotalPageCount = 0;
     }
@@ -7088,6 +7104,11 @@ void EpubReaderActivity::render(RenderLock&& lock) {
                 static_cast<unsigned>(profile.renderMode));
         releaseReaderSdFontCachesForLowMemory(renderer, "ERS", "fallback section rebuild");
       };
+#if CROSSINK_BOOKFUSION
+      // Reading first: this layout gets the memory of a BookFusion radio session (the sync stops at once and
+      // runs again later), and no sync starts until it is done.
+      const BookFusionLayoutScope bookFusionLayout;
+#endif
       const SectionBuildAttempt initialAttempt = buildWithFallback(buildProfileForRenderMode(selectedRenderMode));
       const bool canRestartInitialLayout = !buildingFootnotePreview && !pendingPercentJump && pendingAnchor.empty() &&
                                            pendingClippingIndex == UINT16_MAX && pendingParagraphIndex == UINT16_MAX;
@@ -7310,6 +7331,12 @@ void EpubReaderActivity::render(RenderLock&& lock) {
   const int requestedPageBeforeCatchUp = section->currentPage;
   if (!activeFootnotePreview && partialRebuildAbortedForLowMemory && section->pageCount > 0 &&
       section->currentPage >= static_cast<int>(section->pageCount)) {
+#if CROSSINK_BOOKFUSION
+    // Reading first: the layout of this chapter was cut short while BookFusion had the radio on (a layout
+    // tick in the background, or a restart already used): lay the page out again instead of a silent restart
+    // or stopping at the last readable page.
+    if (bookFusionRetryLayout(section->currentPage, "partial EPUB layout")) return;
+#endif
     const bool shouldSilentRestartForPartialLowMemory =
         !lowMemoryPartialRestartAttempted && section->lastBuildLayoutAbortedForLowMemory() &&
         section->currentPage == static_cast<int>(section->pageCount) &&
@@ -7381,6 +7408,9 @@ void EpubReaderActivity::render(RenderLock&& lock) {
     // scratch. Let miniz use the framebuffer while this catch-up blocks.
     releaseGrayscaleStripScratch();
     GfxRenderer::FrameBufferLoan loan(renderer);
+#if CROSSINK_BOOKFUSION
+    const BookFusionLayoutScope bookFusionLayout;  // reading first, as for the initial layout
+#endif
     runBlockingCatchUp();
   }
   if (catchUpCancelled) {

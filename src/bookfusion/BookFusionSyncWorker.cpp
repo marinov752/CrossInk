@@ -164,11 +164,15 @@ void runNetJob(NetJob& job, const net::AbortFn& abort) {
     }
   }
 
+  // Asked to stop while the last request was on its way (it then fails as a transport error): cancelled too,
+  // so the radio is not kept and the main task knows the job was cut off.
+  if (abort && abort()) job.cancelled = true;
   // tearDown() leaves a revoked radio alone (another owner took it meanwhile).
   const bool radioOurs = job.wifiResult == net::WifiResult::Connected ||
                          (job.inheritedRadio && job.wifiResult == net::WifiResult::AlreadyConnected);
   if (radioOurs && job.keepRadio && !job.cancelled && !net::radioRevoked()) {
     job.radioKept = true;  // the main task tears it down unless its follow-up job takes it
+    net::noteRadioKept();
   } else if (radioOurs) {
     net::tearDown();
   }
@@ -184,22 +188,32 @@ SyncWorker& SyncWorker::instance() {
 
 bool SyncWorker::start(NetJob* job) {
   if (!job || busy()) return false;
-  if (taskHandle_ == nullptr) {
+  TaskHandle_t task = taskHandle_.load(std::memory_order_acquire);
+  if (task == nullptr) {
 #ifdef SIMULATOR
-    taskHandle_ = xTaskCreateStatic(taskEntry, "BFSync", kStackBytes, this, 1, stack_, &taskStorage_);
+    task = xTaskCreateStatic(taskEntry, "BFSync", kStackBytes, this, 1, stack_, &taskStorage_);
 #else
-    taskHandle_ = xTaskCreateStaticPinnedToCore(taskEntry, "BFSync", kStackBytes, this, 1, stack_, &taskStorage_, 0);
+    task = xTaskCreateStaticPinnedToCore(taskEntry, "BFSync", kStackBytes, this, 1, stack_, &taskStorage_, 0);
 #endif
-    if (taskHandle_ == nullptr) {
+    if (task == nullptr) {
       LOG_ERR(TAG, "Could not start the BookFusion sync worker");
       return false;
     }
+    taskHandle_.store(task, std::memory_order_release);
   }
   cancel_.store(false, std::memory_order_release);
   done_.store(false, std::memory_order_release);
   job_.store(job, std::memory_order_release);
-  xTaskNotify(taskHandle_, 1, eIncrement);
+  xTaskNotify(task, 1, eIncrement);
   return true;
+}
+
+void SyncWorker::requestRadioOff() {
+  // No task yet: no job ran, so no radio was kept.
+  const TaskHandle_t task = taskHandle_.load(std::memory_order_acquire);
+  if (task == nullptr) return;
+  radioOff_.store(true, std::memory_order_release);
+  xTaskNotify(task, 1, eIncrement);
 }
 
 NetJob* SyncWorker::take() {
@@ -227,11 +241,18 @@ void SyncWorker::run() {
   while (true) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     NetJob* job = job_.load(std::memory_order_acquire);
-    if (job == nullptr || done_.load(std::memory_order_acquire)) continue;
-    runNetJob(*job, [this]() { return cancel_.load(std::memory_order_acquire); });
-    // Headroom left in the 10 KB stack after the TLS work (StackType_t units: bytes on ESP-IDF).
-    LOG_INF(TAG, "Sync worker stack high water: %u", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
-    done_.store(true, std::memory_order_release);
+    if (job != nullptr && !done_.load(std::memory_order_acquire)) {
+      runNetJob(*job, [this]() { return cancel_.load(std::memory_order_acquire); });
+      // Headroom left in the 10 KB stack after the TLS work (StackType_t units: bytes on ESP-IDF).
+      LOG_INF(TAG, "Sync worker stack high water: %u", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+      done_.store(true, std::memory_order_release);
+    }
+    // A page layout needs the memory of a radio the last job kept (requestRadioOff()): no job runs here, and
+    // the claim keeps the main task from tearing it down or handing it to a follow-up job as well.
+    if (radioOff_.exchange(false, std::memory_order_acq_rel) && net::takeKeptRadio()) {
+      LOG_INF(TAG, "Kept radio switched off for a page layout");
+      net::tearDown();
+    }
   }
 }
 

@@ -357,7 +357,7 @@ void BookFusionSettingsActivity::confirmSignOut() {
     if (!result.isCancelled) {
       // A delivery started on Home may still be running: stop it first, so
       // its results cannot land in the signed-out (or the next) account.
-      bookfusion::cancelNetworkAndWait();
+      bookfusion::cancelNetworkAndWait(false);
       if (!BOOKFUSION_STORE.signOut()) LOG_ERR(TAG, "Sign-out did not finish cleanly");
     }
     refresh();

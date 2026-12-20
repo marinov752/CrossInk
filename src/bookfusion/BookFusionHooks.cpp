@@ -63,7 +63,7 @@ void poll() {
   BFSYNC.poll(activityManager.isHomeActivity(), radioScreen);
 }
 
-void cancelNetworkAndWait() { BFSYNC.cancelAndWait(); }
+void cancelNetworkAndWait(const bool callerTakesRadio) { BFSYNC.cancelAndWait(callerTakesRadio); }
 
 void deliverOnSleep() { BFSYNC.deliverOnSleep(); }
 

@@ -35,6 +35,19 @@
 #include "Epub/tables/TableColumnLayout.h"
 #include "PreviewBlockLocator.h"
 
+#if CROSSINK_BOOKFUSION
+#include "Epub/BookFusionImageBudget.h"
+// CrossInk fork (X4 Pro): an inline image's large blocks come from PSRAM (BookFusionImageBudget.h), so the
+// layout admits it there before asking upstream's internal-heap check. The macro routes this file's calls of
+// MemoryBudget::hasHeapForEpubInlineImage() through it and leaves upstream's lines as they are.
+namespace MemoryBudget {
+inline bool hasHeapForEpubInlineImageBookFusion(const char* tag, const char* source) {
+  return BookFusionImageBudget::inlineImageFitsPsram() || hasHeapForEpubInlineImage(tag, source);
+}
+}  // namespace MemoryBudget
+#define hasHeapForEpubInlineImage hasHeapForEpubInlineImageBookFusion
+#endif
+
 // Minimum file size (in bytes) to show indexing popup - smaller chapters don't benefit from it
 constexpr size_t MIN_SIZE_FOR_POPUP = 10 * 1024;  // 10KB
 constexpr size_t PARSE_BUFFER_SIZE = 1024;

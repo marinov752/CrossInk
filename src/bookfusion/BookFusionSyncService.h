@@ -4,6 +4,8 @@
 //
 // - Gates automatic network jobs (§5.3): signed in and not needing a re-link,
 //   battery >= 20 %, a saved Wi-Fi network, TLS heap floor, no Wi-Fi backoff.
+// - Reading comes first: a page layout takes the radio's memory back from any
+//   job (beginLayout()), and no job starts while a page is being laid out.
 // - Owns the open book's identity (sidecar), BookState and SpineCfiMap
 //   (cached as <book cache>/bfspine.bin) while an EPUB reader is open.
 // - Starts NetJobs on the static worker and applies their push results to the
@@ -41,6 +43,14 @@ inline constexpr uint32_t kSleepWifiConnectMs = 8000;
 inline constexpr uint32_t kSleepDeadlineMs = 10000;
 inline constexpr uint32_t kManualDeadlineMs = 20000;
 inline constexpr uint32_t kHighlightsDeadlineMs = 45000;  // a manual highlight follow-up (search, ops, search)
+// A page layout waits this long for a sync it stopped to switch the radio off (a cancelled job is off within
+// a few hundred ms), and up to kLayoutYieldMaxMs while the heap is still under the layout floor (a job stuck
+// in DNS or a TCP connect, which do not poll the cancel: its request timeout is 8 s).
+// What a page layout needs free in internal RAM (MemoryBudget::EPUB_TEXT_LAYOUT_MIN_FREE: checked where the
+// reader hooks include both).
+inline constexpr uint32_t kLayoutMinFreeBytes = 44U * 1024U;
+inline constexpr uint32_t kLayoutYieldMs = 2000;
+inline constexpr uint32_t kLayoutYieldMaxMs = 10000;
 
 // Ok: allowed (or, from start*(), started). Skipped: nothing to do (rate limit,
 // setting, not linked). The rest name the gate that failed. RadioBusy: another
@@ -82,6 +92,13 @@ struct OpenBook {
   int openSpine = -1;            // page shown when the pull was decided (userTurnedPage)
   int openPage = -1;
   unsigned long retryAtMs = 0;     // next automatic start attempt while the worker is busy
+  // Reading first: a page layout took the radio from this open's sync. The work below runs again once no
+  // page was turned for policy::kLayoutRetryMs (quietUntilMs, pushed on by every page turn).
+  unsigned long quietUntilMs = 0;  // 0: no wait
+  int quietSpine = -1;             // the page shown when quietUntilMs was last set
+  int quietPage = -1;
+  bool manualRetry = false;     // ... a manual sync: run it again
+  bool gateSkipLogged = false;  // the refused gate of this open's automatic job is in sync.log (once)
   bool jumpRefinePending = false;  // refine a jump by source offset as the section is laid out
   int jumpSpine = -1;
   uint32_t jumpSourceOffset = 0;
@@ -96,6 +113,7 @@ struct OpenBook {
   bool relandChecked = false;        // an unlanded jump of an earlier session (BookState::landPending) was handled
   bool highlightsAfterLand = false;  // the highlight follow-up waits until the jump has landed
   bool highlightsAfterLandManual = false;
+  unsigned long highlightsRetryAtMs = 0;  // ... looks again then (the reader is short on memory)
   bool promptOpen = false;
 
   // Scratch for the reader hooks (too large for a task stack).
@@ -157,17 +175,39 @@ class SyncService {
   // No job in the worker or waiting for the reader, and no kept radio.
   bool idle() const { return !worker().busy() && !job_ && !radioHeld_; }
 
+  // ---- reading comes first -----------------------------------------------------
+  // The render task, around a page layout in the foreground (a chapter or page that is not laid out yet).
+  // beginLayout(): no job starts until endLayout(); a running job is cancelled and a kept radio switched off,
+  // without the 5 s wait of cancelAndWait(); waits (kLayoutYieldMs, kLayoutYieldMaxMs) until the radio is off.
+  void beginLayout();
+  void endLayout();
+  bool layoutActive() const { return layoutDepth_.load(std::memory_order_acquire) > 0; }
+  // The render task, after a layout ran short of memory: true when a BookFusion radio session was on at some
+  // time since `stamp` (radioStamp()) and is off now (waits up to kLayoutYieldMaxMs for that): lay the page
+  // out again instead of restarting. False: the radio is not the reason, or it is still on.
+  bool radioTookLayoutMemory(uint32_t stamp);
+  // Any task: a value for radioTookLayoutMemory(stamp), taken now.
+  static uint32_t radioStamp();
+  // The open book's pull was started but its answer never applied (policy::notePullDropped()).
+  void notePullDropped();
+
   // Main loop: applies finished jobs that are not the reader's and starts the
   // after-exit delivery when the worker is free and `deliveryAllowed` (the
-  // Home screen is in front: DESIGN §5.4 "after reader exit to Home"). When
+  // Home screen is in front: DESIGN §5.4 "after reader exit to Home"). Unsent
+  // work of an earlier delivery that was cut short is delivered too when Home
+  // comes to the front, which includes the first Home after a boot
+  // (policy::homeResendDue()). When
   // `radioScreen` (an ESP-NOW or hotspot screen took the radio), a running job
   // is revoked and cancelled without waiting.
   void poll(bool deliveryAllowed, bool radioScreen);
   // Cancels the running job and waits (bounded) until the worker is idle. The
   // finished job's push results are applied; a reader job's pull half is
   // dropped. On a timeout the radio is revoked from the job
-  // (net::revokeRadio()), so the caller may take it.
-  void cancelAndWait();
+  // (net::revokeRadio()), so the caller may take it; a job that was already
+  // revoked is not waited for again. `callerTakesRadio` false (the reader
+  // closing, sign-out): nobody takes the revoked radio, so it is switched off
+  // once that job has ended (poll()).
+  void cancelAndWait(bool callerTakesRadio = true);
   // ActivityManager::goToSleep(): synchronous delivery of pending pushes.
   void deliverOnSleep();
   // "sync & sleep": deliver on the next sleep even when closing sync is Manual.
@@ -216,6 +256,19 @@ class SyncService {
   static const char* deliveryMessage(const NetJob& job);
   // sync.log line of a radio session that went off and was not logged yet (synclog::appendSession()).
   void logRadioSession(JobKind kind, uint64_t bookId);
+  // Any task: cancels the running job, has a kept radio switched off and waits until the radio session is
+  // closed (see kLayoutYieldMs). `maxMs` 0: the two-step wait of beginLayout(). True when a session was on.
+  bool takeRadioForLayout(uint32_t maxMs);
+  // Marks a collected job that a page layout cancelled (NetJob::yieldedToLayout).
+  void noteCollected(NetJob& job);
+  // A pull job whose answer is dropped: its book may pull again at once.
+  void dropPull(const NetJob& job);
+  // A radio revoked from a cut-off job that nobody took (cancelAndWait(false)): off, once the job has ended.
+  void switchOffOrphanRadio();
+  // SD: a pending position an automatic delivery may send, or queued highlight work (policy::homeResendWanted()).
+  bool unsentWorkWaits();
+  // A Delivery job ended (ran to its end, or was cut off: `cutOff`).
+  void noteDeliveryEnded(bool cutOff);
 
   HeapObject<OpenBook> book_;
   HeapObject<NetJob> job_;
@@ -223,9 +276,15 @@ class SyncService {
   bool readerJobReady_ = false;
   bool beginFailed_ = false;
   bool exitDeliveryRequested_ = false;
+  bool homeInFront_ = false;        // Home was in front at the last poll()
+  uint32_t lastDeliveryMs_ = 0;     // policy::HomeResend::lastDeliveryMs
+  bool deliveryCutOff_ = false;     // the running Delivery job was cancelled by another radio owner
   bool radioHeld_ = false;            // a reader job kept its radio for the highlight follow-up
   unsigned long keptRadioSince_ = 0;  // a finished, untaken reader job holds its radio since (0: none)
   bool forceSleepDelivery_ = false;
+  bool revokedOrphan_ = false;              // a revoked radio nobody took: switchOffOrphanRadio()
+  std::atomic<int> layoutDepth_{0};         // foreground layouts in progress (render task)
+  std::atomic<bool> layoutYield_{false};    // a layout cancelled the running job (noteCollected())
   uint32_t loggedRadioSession_ = 0;  // net::RadioSession::id of the last session logged
   char toast_[96] = {};
   std::atomic<bool> toastVisible_{false};

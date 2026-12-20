@@ -8,10 +8,15 @@ Spine: title page + 6 chapters (itemref ordinals 0..6). Each chapter has an
 screenshot shows where the reader is, and chapter 4 paragraph 25 carries the
 unique word TARGETWORD (the CFI the scenarios jump to). The text is generated
 from a fixed word list, so the file is byte-identical on every run.
+
+--images: the same book with one generated PNG (images/figure.png) on the
+title page and after the first paragraph of chapter 1 (scenario s22).
 """
 import argparse
 import random
+import struct
 import zipfile
+import zlib
 
 WORDS = (
     "amber anchor apple arch atlas autumn badge basil beacon birch bramble breeze brook candle canvas cedar "
@@ -37,8 +42,30 @@ def paragraph_text(rng, chapter, para):
     return "Para %d.%d: %s." % (chapter, para, " ".join(words))
 
 
-def chapter_xhtml(rng, chapter):
-    paras = "\n".join("<p>%s</p>" % paragraph_text(rng, chapter, p) for p in range(1, PARAGRAPHS + 1))
+FIGURE = '<p><img src="images/figure.png" alt="Figure"/></p>'
+
+
+def figure_png(width=240, height=160):
+    """A deterministic 8-bit grayscale PNG: a black frame around diagonal stripes."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # filter: none
+        for x in range(width):
+            frame = x < 8 or y < 8 or x >= width - 8 or y >= height - 8
+            rows.append(0 if frame or (x + y) // 16 % 2 == 0 else 255)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+
+
+def chapter_xhtml(rng, chapter, images=False):
+    items = ["<p>%s</p>" % paragraph_text(rng, chapter, p) for p in range(1, PARAGRAPHS + 1)]
+    if images and chapter == 1:
+        items.insert(1, FIGURE)
+    paras = "\n".join(items)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE html>\n'
@@ -48,11 +75,12 @@ def chapter_xhtml(rng, chapter):
     )
 
 
-def title_xhtml(title, author):
+def title_xhtml(title, author, images=False):
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml">\n<head><title>%s</title></head>\n'
-        "<body>\n<h1>%s</h1>\n<p>%s</p>\n</body>\n</html>\n" % (title, title, author)
+        "<body>\n<h1>%s</h1>\n<p>%s</p>\n%s</body>\n</html>\n" % (title, title, author,
+                                                                  FIGURE + "\n" if images else "")
     )
 
 
@@ -80,10 +108,12 @@ def ncx(title):
     )
 
 
-def opf(title, author):
+def opf(title, author, images=False):
     manifest = ['<item id="titlepage" href="title.xhtml" media-type="application/xhtml+xml"/>',
                 '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
                 '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>']
+    if images:
+        manifest.append('<item id="figure" href="images/figure.png" media-type="image/png"/>')
     spine = ['<itemref idref="titlepage"/>']
     for c in range(1, CHAPTERS + 1):
         manifest.append('<item id="ch%d" href="ch%d.xhtml" media-type="application/xhtml+xml"/>' % (c, c))
@@ -108,7 +138,7 @@ CONTAINER = (
 )
 
 
-def write(path, title, author):
+def write(path, title, author, images=False):
     rng = random.Random(20261217)
     fixed = (2026, 12, 17, 0, 0, 0)
 
@@ -120,12 +150,14 @@ def write(path, title, author):
     with zipfile.ZipFile(path, "w") as zf:
         add(zf, "mimetype", "application/epub+zip", zipfile.ZIP_STORED)
         add(zf, "META-INF/container.xml", CONTAINER)
-        add(zf, "OEBPS/content.opf", opf(title, author))
+        add(zf, "OEBPS/content.opf", opf(title, author, images))
         add(zf, "OEBPS/toc.ncx", ncx(title))
         add(zf, "OEBPS/nav.xhtml", nav_xhtml())
-        add(zf, "OEBPS/title.xhtml", title_xhtml(title, author))
+        add(zf, "OEBPS/title.xhtml", title_xhtml(title, author, images))
         for c in range(1, CHAPTERS + 1):
-            add(zf, "OEBPS/ch%d.xhtml" % c, chapter_xhtml(rng, c))
+            add(zf, "OEBPS/ch%d.xhtml" % c, chapter_xhtml(rng, c, images))
+        if images:
+            add(zf, "OEBPS/images/figure.png", figure_png(), zipfile.ZIP_STORED)
 
 
 def main():
@@ -133,8 +165,9 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--title", default="BookFusion E2E Fixture")
     ap.add_argument("--author", default="CrossInk Tests")
+    ap.add_argument("--images", action="store_true", help="add a PNG to the title page and chapter 1")
     args = ap.parse_args()
-    write(args.out, args.title, args.author)
+    write(args.out, args.title, args.author, args.images)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <new>
 
+#include "../BookFusionImageBudget.h"
 #include "DirectPixelWriter.h"
 #include "DitherUtils.h"
 #include "PixelCache.h"
@@ -342,9 +343,17 @@ int pngDrawCallback(PNGDRAW* pDraw) {
 }  // namespace
 
 bool PngToFramebufferConverter::getDimensionsStatic(const std::string& imagePath, ImageDimensions& out) {
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork (X4 Pro): the decoder object below comes from PSRAM (BookFusionImageBudget.h).
+  if (!BookFusionImageBudget::decoderFitsPsram(PNG_DECODER_APPROX_SIZE) &&
+      !MemoryBudget::hasHeapForImageDecoder("PNG", "PNG", PNG_DECODER_APPROX_SIZE)) {
+    return false;
+  }
+#else
   if (!MemoryBudget::hasHeapForImageDecoder("PNG", "PNG", PNG_DECODER_APPROX_SIZE)) {
     return false;
   }
+#endif
 
   PNG* png = new (std::nothrow) PNG();
   if (!png) {
@@ -371,9 +380,17 @@ bool PngToFramebufferConverter::getDimensionsStatic(const std::string& imagePath
 
 bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath, GfxRenderer& renderer,
                                                     const RenderConfig& config) {
+#if CROSSINK_BOOKFUSION
+  // CrossInk fork (X4 Pro): the decoder object below comes from PSRAM (BookFusionImageBudget.h).
+  if (!BookFusionImageBudget::decoderFitsPsram(PNG_DECODER_APPROX_SIZE) &&
+      !MemoryBudget::hasHeapForImageDecoder("PNG", "PNG", PNG_DECODER_APPROX_SIZE)) {
+    return false;
+  }
+#else
   if (!MemoryBudget::hasHeapForImageDecoder("PNG", "PNG", PNG_DECODER_APPROX_SIZE)) {
     return false;
   }
+#endif
 
   // Heap-allocate PNG decoder (~42 KB) - freed at end of function
   PNG* png = new (std::nothrow) PNG();
