@@ -1113,3 +1113,47 @@ TEST(BookFusionPolicy, AutomaticJobDeadline) {
   EXPECT_LE(kLayoutRetryMs, 10000U);
   EXPECT_EQ(kGateRetryMs, 60000U);
 }
+
+// A chapter laid out without its images for low memory is laid out again when memory admits them, and
+// only then: reading is never moved or slowed for it twice.
+TEST(BookFusionPolicy, RestoreImagesWhenMemoryAdmitsThem) {
+  constexpr uint32_t kMinFree = 96U * 1024U;
+  constexpr uint32_t kMinBlock = 20U * 1024U;
+  ImageRestore ready;
+  ready.layoutLacksImages = true;
+  ready.imageAdmitted = true;
+  ready.internalFree = 124172;  // the X4 Pro after a Wi-Fi session
+  ready.largestBlock = 31732;
+  ready.layoutMinFree = kMinFree;
+  ready.layoutMinBlock = kMinBlock;
+  EXPECT_TRUE(restoreImagesNow(ready));
+
+  // The usual chapter: its layout has its images.
+  ImageRestore complete = ready;
+  complete.layoutLacksImages = false;
+  EXPECT_FALSE(restoreImagesNow(complete));
+
+  // Memory still refuses an image: the layout would leave them out again.
+  ImageRestore refused = ready;
+  refused.imageAdmitted = false;
+  EXPECT_FALSE(restoreImagesNow(refused));
+
+  // Not enough memory for a layout nobody needs for reading: the readable layout is kept.
+  ImageRestore low = ready;
+  low.internalFree = kMinFree - 1;
+  EXPECT_FALSE(restoreImagesNow(low));
+  low.internalFree = kMinFree;
+  EXPECT_TRUE(restoreImagesNow(low));
+  low.largestBlock = kMinBlock - 1;
+  EXPECT_FALSE(restoreImagesNow(low));
+
+  // Laid out again once and the images were left out again: no layout on every open of the chapter.
+  ImageRestore tried = ready;
+  tried.alreadyTried = true;
+  EXPECT_FALSE(restoreImagesNow(tried));
+
+  // The page to show is a page number of the old layout (a jump, a link's return): it stays as it is.
+  ImageRestore oldPage = ready;
+  oldPage.pageFromOldLayout = true;
+  EXPECT_FALSE(restoreImagesNow(oldPage));
+}

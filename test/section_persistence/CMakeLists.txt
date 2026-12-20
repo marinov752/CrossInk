@@ -33,3 +33,16 @@ target_link_libraries(SectionPersistenceTest PRIVATE
 )
 
 gtest_discover_tests(SectionPersistenceTest)
+
+# CrossInk fork: the X4 Pro branch of Section (CROSSINK_BOOKFUSION): the images-left-out mark.
+add_executable(BookFusionSectionImagesTest
+  BookFusionSectionImagesTest.cpp
+  SectionPersistenceLinkStubs.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/Section.cpp
+  ${REPO_ROOT}/lib/Epub/Epub/css/CssParser.cpp
+)
+get_target_property(SECTION_PERSISTENCE_INCLUDES SectionPersistenceTest INCLUDE_DIRECTORIES)
+target_include_directories(BookFusionSectionImagesTest PRIVATE ${SECTION_PERSISTENCE_INCLUDES})
+target_compile_definitions(BookFusionSectionImagesTest PRIVATE CROSSINK_BOOKFUSION=1)
+target_link_libraries(BookFusionSectionImagesTest PRIVATE crosspoint_test_common GTest::gtest_main expat)
+gtest_discover_tests(BookFusionSectionImagesTest)

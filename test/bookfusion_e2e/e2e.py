@@ -1474,11 +1474,121 @@ def s21_sleep_with_stuck_job(ctx):
 
 import hl_scenarios  # noqa: E402  (stage-2 scenarios h01-h11; s13 covers "Highlights & notes" Off)
 
+# Images left out for low memory (the X4 Pro after a Wi-Fi session, simulated: plenty of free internal heap
+# whose largest block, 40000, is under the 48 KiB a PNG is admitted with). The layout leaves the chapter's
+# images out and its finished layout stays on the SD card: before the fix for good.
+IMAGE_LOW_ENV = {"CROSSINK_SIMULATOR_INTERNAL_FREE": "140000", "CROSSINK_SIMULATOR_INTERNAL_LARGEST": "40000"}
+IMAGE_AGAIN = r"Laying out spine (\d+) again: its images were left out"
+
+
+def image_marks(base):
+    """Layouts on the SD card marked as built without their images (spine numbers)."""
+    root = os.path.join(base, "sd")
+    return sorted(int(f.split(".")[0]) for _, _, files in os.walk(root) for f in files if f.endswith(".bin.noimg"))
+
+
+def dark_pixels(bmp):
+    sys.path.insert(0, HERE)
+    from bmp2png import read_bmp
+    _, _, rows = read_bmp(bmp)
+    return sum(1 for row in rows for x in range(0, len(row), 3) if row[x] + row[x + 1] + row[x + 2] < 3 * 96)
+
+
+def s22_images_return(ctx):
+    res = Result("s22", "Images left out for low memory: the chapter is marked, kept as it is while memory stays "
+                        "low, and laid out again with its images once they fit, at the same place in the text")
+    res_b = Result("s22b", "The same on the title page: the picture is back on the page after the next open")
+    epub = b.fixture_image_epub()
+    book = b.FixtureBook(epub, BFPOS)
+    r = routes(get_route(status=404, body={"error": "not_found"}), post_route())
+    r["highlights"] = {"101": []}
+
+    # --- phase 1, low memory: the title page, all of chapter 1, into chapter 2 and three pages back ------------
+    base = b.make_sd("s22-images", open_book=True, epub=epub)
+    script = ["3000:DOWN"] + ["%d:DOWN" % (4000 + 500 * i) for i in range(30)]
+    script += ["19800:UP", "20600:UP", "21400:UP", "23700:BACK", "31200:QUIT"]
+    code, log, reqs, _ = b.run_sim(base, r, script, timeout=120, extra_env=dict(IMAGE_LOW_ENV))
+    res.ok(code == 0, "phase 1 (low memory) ran to its end", "exit %s" % code)
+    left_out = b.grep(log, r"Low heap for inline image .*suppressing images/figure\.png")
+    res.ok(len(left_out) >= 2, "the layout left the picture out of the title page and of chapter 1",
+           "%d 'suppressing' lines" % len(left_out))
+    res.ok(image_marks(base) == [0, 1], "both finished layouts are marked on the SD card", str(image_marks(base)))
+    res.ok(not b.grep(log, IMAGE_AGAIN), "nothing is laid out again while memory is low")
+    posts = [q for q in reqs if q["method"] == "POST"]
+    sent = [json.loads(q["body"]) for q in posts]
+    res.ok(len(sent) == 1 and sent[0].get("chapter_index") == 1,
+           "the reader was closed in chapter 1 (the position sent)", "; ".join(req_summary(posts)))
+    cfi_before = sent[0].get("cfi") if sent else None
+
+    # --- phase 2, memory still low: reading comes first, the layout on the card is used as it is ---------------
+    b.set_open_book(base, True)
+    code, log, reqs, _ = b.run_sim(base, r, ["5000:QUIT"], timeout=60, extra_env=dict(IMAGE_LOW_ENV))
+    res.ok(code == 0 and not b.grep(log, IMAGE_AGAIN) and not b.grep(log, r"Cache not found, building\.\.\."),
+           "reopened with low memory: the chapter is not laid out again", "exit %s" % code)
+    res.ok(bool(b.grep(log, r"Images of spine 1 stay left out for now .*admitted=0")),
+           "the reader saw the mark and waited for memory")
+    res.ok(image_marks(base) == [0, 1], "the marks stay", str(image_marks(base)))
+    placed_low = b.grep(log, r"Resolved visible text offset \d+ to page \d+")
+
+    # --- phase 3, memory is back: chapter 1 is laid out again with its picture, at the same place --------------
+    b.set_open_book(base, True)
+    code, log, reqs, _ = b.run_sim(base, r, ["6000:BACK", "14000:QUIT"], timeout=60)
+    again = [int(m.group(1)) for m in (re.search(IMAGE_AGAIN, l) for l in log.splitlines()) if m]
+    res.ok(code == 0 and again == [1], "reopened with memory for images: chapter 1 is laid out again, once",
+           "exit %s, spines %s" % (code, again))
+    res.ok(not b.grep(log, r"suppressing images/figure\.png"), "this time the picture is not left out")
+    res.ok(image_marks(base) == [0], "the mark of chapter 1 is gone (the title page was not opened)",
+           str(image_marks(base)))
+    placed = b.grep(log, r"Resolved visible text offset \d+ to page \d+")
+    offset = lambda lines: re.search(r"offset (\d+)", lines[0]).group(1) if lines else None  # noqa: E731
+    res.ok(bool(placed) and offset(placed) == offset(placed_low),
+           "the page is found again from the saved place in the text, not from the old page number",
+           "%s / %s" % (placed[:1], placed_low[:1]))
+    sent = [json.loads(q["body"]) for q in reqs if q["method"] == "POST"]
+    cfi_after = sent[0].get("cfi") if sent else cfi_before
+    decoded = book.decode([cfi_before, cfi_after]) if cfi_before and cfi_after else []
+    moved = None
+    if len(decoded) == 2 and all(d.get("status") == "Ok" for d in decoded):
+        moved = decoded[0]["sourceOffset"] - decoded[1]["sourceOffset"]
+    res.ok(moved is not None and decoded[0]["spineIndex"] == decoded[1]["spineIndex"] and 0 <= moved < 1500,
+           "the page shown starts less than a page before the old one (the picture moved the page breaks)",
+           "%s -> %s (%s characters)" % (cfi_before, cfi_after, moved))
+
+    # --- phase 4: the next open does not lay it out again --------------------------------------------------------
+    b.set_open_book(base, True)
+    code, log, reqs, _ = b.run_sim(base, r, ["5000:QUIT"], timeout=60)
+    res.ok(code == 0 and not b.grep(log, IMAGE_AGAIN) and not b.grep(log, r"Cache not found, building\.\.\."),
+           "the next open uses the new layout (no layout loop)", "exit %s" % code)
+
+    # --- s22b: the title page ---------------------------------------------------------------------------------
+    base = b.make_sd("s22b-title-image", open_book=True, epub=epub)
+    code, log, reqs, _ = b.run_sim(base, r, ["6000:QUIT"], shots=[(4000, "low")], timeout=60,
+                                   extra_env=dict(IMAGE_LOW_ENV))
+    res_b.ok(code == 0 and image_marks(base) == [0], "low memory: the title page is laid out without its picture "
+             "and marked", "exit %s, marks %s" % (code, image_marks(base)))
+    b.set_open_book(base, True)
+    code, log, reqs, _ = b.run_sim(base, r, ["6000:QUIT"], shots=[(4000, "back")], timeout=60)
+    again = [int(m.group(1)) for m in (re.search(IMAGE_AGAIN, l) for l in log.splitlines()) if m]
+    res_b.ok(code == 0 and again == [0] and image_marks(base) == [],
+             "memory is back: the title page is laid out again and the mark is gone",
+             "exit %s, spines %s, marks %s" % (code, again, image_marks(base)))
+    shots = [os.path.join(base, "shots", n + ".bmp") for n in ("low", "back")]
+    if all(os.path.exists(s) for s in shots):
+        low, back = dark_pixels(shots[0]), dark_pixels(shots[1])
+        # The picture is 240x160 with a black frame and stripes: about half of its 38400 pixels are dark.
+        res_b.ok(back > low + 8000, "the picture is on the page again (dark pixels of the screenshot)",
+                 "%d -> %d" % (low, back))
+    else:
+        res_b.ok(False, "screenshots of the title page", str(shots))
+    res_b.note("screenshots: %s/shots/low.png, back.png" % base)
+    return [res, res_b]
+
+
 SCENARIOS = [s01_settings, s02_sign_in, s03_s04_jump_and_push, s05_sleep, s06_conflict, s07_open_sync_modes,
              s08_close_manual, s09_errors, s10_title_link, s11_sync_sleep, s12_highlights, s13_highlights_off,
              s14_slow_jump, s15_heap_split, s16_heap_split_jump,
              s17_page_turn_during_sync, s18_cut_off_sync, s19_stalled_jump, s20_resend_unsent,
-             s21_sleep_with_stuck_job]
+             s21_sleep_with_stuck_job, s22_images_return]
 SCENARIOS += hl_scenarios.HL_SCENARIOS
 
 

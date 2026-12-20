@@ -531,6 +531,32 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
 }
 
 // Your updated class method (assuming you are using the 'SD' object, which is a wrapper for a specific filesystem)
+#if CROSSINK_BOOKFUSION
+// The marker is written before the layout it describes is moved into place and removed after: a power cut in
+// between leaves a marker without missing images (one extra layout), never missing images without a marker.
+void Section::noteImagesLeftOut(const bool leftOut) const {
+  const std::string marker = imagesLeftOutMarkerPath();
+  if (!leftOut) {
+    if (Storage.exists(marker.c_str())) Storage.remove(marker.c_str());
+    return;
+  }
+  if (Storage.exists(marker.c_str())) return;
+  HalFile markerFile;
+  if (!Storage.openFileForWrite("SCT", marker, markerFile)) {
+    LOG_ERR("SCT", "Failed to note that images were left out of spine %d", spineIndex);
+    return;
+  }
+  const uint8_t one = 1;
+  markerFile.write(&one, sizeof(one));
+  markerFile.close();
+  LOG_INF("SCT", "Images left out of spine %d for low memory: marked to be laid out again", spineIndex);
+}
+
+bool Section::cachedLayoutLacksImages() const {
+  return !partial_ && !build_ && Storage.exists(imagesLeftOutMarkerPath().c_str());
+}
+#endif
+
 bool Section::clearCache() const {
   const std::string tmpBin = binTmpPath();
   if (Storage.exists(tmpBin.c_str())) {
@@ -540,6 +566,9 @@ bool Section::clearCache() const {
   if (Storage.exists(backupPath.c_str())) {
     Storage.remove(backupPath.c_str());
   }
+#if CROSSINK_BOOKFUSION
+  noteImagesLeftOut(false);
+#endif
   if (!Storage.exists(filePath.c_str())) {
     return true;
   }
@@ -906,6 +935,10 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
   }
   // Explicit close() required: member variable persists beyond function scope
   file.close();
+#if CROSSINK_BOOKFUSION
+  const bool imagesLeftOut = visitor.wasLowMemoryFallbackTriggered();
+  if (imagesLeftOut) noteImagesLeftOut(true);
+#endif
   if (!promoteSectionCache(tmpSectionPath, filePath)) {
     LOG_ERR("SCT", "Failed to promote temp section cache into place");
     Storage.remove(tmpSectionPath.c_str());
@@ -914,6 +947,9 @@ bool Section::createSectionFile(const ReaderRenderSpec& spec, const std::functio
     }
     return false;
   }
+#if CROSSINK_BOOKFUSION
+  if (!imagesLeftOut) noteImagesLeftOut(false);
+#endif
   if (cssParser) {
     cssParser->clear();
   }
@@ -1452,6 +1488,9 @@ bool Section::finalizeBuild() {
     return false;
   }
 
+#if CROSSINK_BOOKFUSION
+  if (lastImagesWereSuppressed_) noteImagesLeftOut(true);
+#endif
   const bool committed = commitBuildFile(SECTION_FILE_VERSION, 0, 0);
   if (build_->cssParser) build_->cssParser->clear();
   if (!build_->reusedHtml && Storage.exists(build_->tmpHtmlPath.c_str())) {
@@ -1470,6 +1509,9 @@ bool Section::finalizeBuild() {
   partialPageCount_ = 0;
   partialProtectedImageUnits_ = 0;
   pageCount = builtPageCount_;
+#if CROSSINK_BOOKFUSION
+  if (!lastImagesWereSuppressed_) noteImagesLeftOut(false);
+#endif
   return true;
 }
 

@@ -6895,6 +6895,14 @@ void EpubReaderActivity::render(RenderLock&& lock) {
       section.reset();
       loadedSection = false;
     }
+#if CROSSINK_BOOKFUSION
+    // CrossInk fork: this layout was built while memory was too low for the chapter's images. Lay the chapter
+    // out again now that they fit (before the cached page count is dropped: it places the page afterwards).
+    if (loadedSection && !buildingFootnotePreview && bookFusionRestoreImages()) {
+      section.reset();
+      loadedSection = false;
+    }
+#endif
     if (loadedSection && !pendingRelayoutReposition) {
       cachedChapterTotalPageCount = 0;
     }

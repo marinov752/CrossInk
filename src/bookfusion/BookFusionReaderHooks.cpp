@@ -14,6 +14,7 @@
 #include <BookFusionSyncPolicy.h>
 #include <BookFusionTimeText.h>
 #include <BookFusionTitleMatch.h>
+#include <Epub/BookFusionImageBudget.h>
 #include <Epub/Page.h>
 #include <Epub/blocks/TextBlock.h>
 #include <I18n.h>
@@ -38,6 +39,7 @@
 #include "GlobalActions.h"
 #include "activities/RenderLock.h"
 #include "activities/home/RecentBookProgress.h"
+#include "activities/reader/BackgroundBuildMemoryGuard.h"
 #include "activities/reader/EpubReaderActivity.h"
 #include "activities/reader/EpubReaderUtils.h"
 #include "bookfusion/BookFusionHighlights.h"
@@ -201,6 +203,39 @@ EpubReaderActivity::BookFusionLayoutScope::~BookFusionLayoutScope() { BFSYNC.end
 
 void EpubReaderActivity::bookFusionNoteSectionLoad() {
   bookFusionSectionRadioStamp = bookfusion::SyncService::radioStamp();
+}
+
+bool EpubReaderActivity::bookFusionRestoreImages() {
+  // One directory lookup for a chapter with a finished layout; nothing else for the usual chapter.
+  if (!section || section->isPartial() || !section->cachedLayoutLacksImages()) return false;
+  const auto heap = MemoryBudget::snapshot();
+  bookfusion::policy::ImageRestore restore;
+  restore.layoutLacksImages = true;
+  restore.alreadyTried = bookFusionImageRestoreSpine == currentSpineIndex;
+  // The last page of the chapter and a position kept as content (applyDeferredReposition()) are found again in
+  // the new layout; any other page number belongs to the old one.
+  const bool placedByContent =
+      currentSpineIndex == cachedSpineIndex && (cachedVisibleTextOffset.has_value() || cachedChapterTotalPageCount > 0);
+  restore.pageFromOldLayout = pendingPageJump.has_value() ? *pendingPageJump != std::numeric_limits<uint16_t>::max()
+                                                          : (nextPageNumber > 0 && !placedByContent);
+  // The strictest admission the layout applies to an image (PNG/GIF), without its log line.
+  restore.imageAdmitted = BookFusionImageBudget::inlineImageFitsPsram() ||
+                          MemoryBudget::hasHeap(heap, MemoryBudget::EPUB_INLINE_IMAGE_MIN_FREE,
+                                                MemoryBudget::EPUB_INLINE_IMAGE_MIN_MAX_ALLOC);
+  restore.internalFree = heap.freeHeap;
+  restore.largestBlock = heap.maxAllocHeap;
+  restore.layoutMinFree = MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE;
+  restore.layoutMinBlock = BackgroundBuildMemoryGuard::minLargestBlock();
+  if (!bookfusion::policy::restoreImagesNow(restore)) {
+    LOG_DBG(TAG, "Images of spine %d stay left out for now (tried=%u oldPage=%u admitted=%u free=%u max=%u)",
+            currentSpineIndex, restore.alreadyTried ? 1U : 0U, restore.pageFromOldLayout ? 1U : 0U,
+            restore.imageAdmitted ? 1U : 0U, heap.freeHeap, heap.maxAllocHeap);
+    return false;
+  }
+  bookFusionImageRestoreSpine = currentSpineIndex;
+  LOG_INF(TAG, "Laying out spine %d again: its images were left out for low memory (free=%u max=%u)", currentSpineIndex,
+          heap.freeHeap, heap.maxAllocHeap);
+  return true;
 }
 
 bool EpubReaderActivity::bookFusionRetryLayout(const int targetPage, const char* stage) {

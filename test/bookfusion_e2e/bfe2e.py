@@ -88,6 +88,14 @@ def fixture_epub():
     return path
 
 
+def fixture_image_epub():
+    """The stage-1 book with a PNG on the title page and in chapter 1 (s22), rebuilt every run (deterministic)."""
+    path = os.path.join(WORK, "fixture-images.epub")
+    os.makedirs(WORK, exist_ok=True)
+    subprocess.run([sys.executable, os.path.join(HERE, "make_fixture_epub.py"), path, "--images"], check=True)
+    return path
+
+
 def fixture_hl_epub():
     """The stage-2 book (style/script inside <body>, Cyrillic, an entity), rebuilt every run (deterministic)."""
     path = os.path.join(WORK, "fixture-hl.epub")

@@ -119,6 +119,12 @@ uint32_t jobDeadline(const uint32_t nowMs, const uint32_t budgetMs) {
   return deadline == 0 ? 1 : deadline;
 }
 
+bool restoreImagesNow(const ImageRestore& restore) {
+  if (!restore.layoutLacksImages || restore.alreadyTried || restore.pageFromOldLayout) return false;
+  if (!restore.imageAdmitted) return false;
+  return restore.internalFree >= restore.layoutMinFree && restore.largestBlock >= restore.layoutMinBlock;
+}
+
 bool autoPushAllowed(const BookState& state) { return state.pending.present && !state.notFound; }
 
 bool homeResendDue(const HomeResend& resend) {

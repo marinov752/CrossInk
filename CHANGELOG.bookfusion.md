@@ -110,6 +110,12 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- Pictures left out of a chapter because memory was low come back. The layout of such a chapter (without its
+  pictures) used to be kept on the SD card for good, so the pictures stayed missing until the book's cache was
+  cleared. It is now marked, and the next time the chapter is opened with enough memory it is laid out again with
+  its pictures, once. The reader stays at the same place in the text; the page can start a few lines earlier,
+  because the pictures move the page breaks. While memory stays low the chapter opens as before, without waiting.
+
 - PNG and GIF pictures are no longer left out of chapters after a BookFusion sync. On the X4 Pro a Wi-Fi session
   leaves the largest free block of fast memory at about 31 KB until the next restart, and a PNG or GIF was laid
   out and drawn only with a 48 KB (44 KB) block of it, so every such picture of a chapter laid out afterwards was

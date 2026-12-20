@@ -47,6 +47,8 @@ checks that the firmware log contains none of them.
 | s20b | The simulator ends 1.5 s into the close delivery (the restart into File Transfer): the position stays pending. The next boot starts on Home and sends guard GET + POST with no key pressed. |
 | s20c | The synced card booted again sends nothing from Home. A pending push marked `conflict` is not sent from Home either (it waits for the book to be opened). |
 | s21 | Sleep while a job is stuck (`CROSSINK_SIM_BF_STUCK_MS=14000`): one 5 s wait and one revocation, the reader's exit and the sleep delivery do not wait again (under 1.5 s from the cut-off to `deliver skip:busy_after_cancel`), and the queued position is sent by the open pull after the wake. |
+| s22 | Images left out for low memory (simulated: 140000 bytes of internal heap with a largest block of 40000, under the 48 KiB a PNG is admitted with; the fixture with a PNG, `make_fixture_epub.py --images`): the layouts of the title page and of chapter 1 are finished without the picture and marked on the SD card (`<n>.bin.noimg`). Reopened with the same low memory the chapter is used as it is. Reopened with memory for images chapter 1 is laid out again, once, the picture is not left out, the mark is gone, the page is found from the saved place in the text and starts less than a page before the old one. The next open does not lay it out again. |
+| s22b | The same on the title page: after the open with memory for images the picture is on the page (screenshot) and the mark is gone. |
 
 Stage 2 (highlights and notes <-> clippings, `hl_scenarios.py`). The SD card is seeded in the firmware's own
 formats (`bfhl.py`: clipping store v7, highlight map `b101.map`), and a phase that continues an earlier run

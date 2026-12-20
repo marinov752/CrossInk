@@ -105,6 +105,27 @@ inline constexpr uint32_t kAutoJobDeadlineMs = 30000;
 // millis() deadline `budgetMs` from `nowMs`. Never 0 (0 means "no deadline" to the jobs).
 uint32_t jobDeadline(uint32_t nowMs, uint32_t budgetMs);
 
+// ---- images left out for low memory ---------------------------------------------
+// When memory is too low for an image while a chapter is laid out, the layout leaves out every
+// image of the chapter from there on, and the finished layout is kept on the SD card. It is
+// marked (Section::cachedLayoutLacksImages()), and the chapter is laid out again the next time
+// it is opened with memory for images, so they return instead of staying missing. Reading comes
+// first: never when the page to show is only known as a page number of the old layout (it would
+// move), not twice in a row for one chapter, and only with memory for a whole layout.
+
+struct ImageRestore {
+  bool layoutLacksImages = false;  // the finished layout on the card was built without its images
+  bool alreadyTried = false;       // the last chapter laid out again for this is this one
+  bool pageFromOldLayout = false;  // the page to show is a page number of that layout
+  bool imageAdmitted = false;      // memory admits an image now
+  uint32_t internalFree = 0;       // free internal RAM now
+  uint32_t largestBlock = 0;       // ... and its largest block
+  uint32_t layoutMinFree = 0;      // what a layout that is not needed for reading asks for
+  uint32_t layoutMinBlock = 0;     //   (MemoryBudget::OPTIONAL_EPUB_REBUILD_MIN_FREE, the layout floor)
+};
+// True when the chapter should be laid out again now to get its images back.
+bool restoreImagesNow(const ImageRestore& restore);
+
 // ---- unsent work ----------------------------------------------------------------
 // A delivery cut short (File Transfer restarts the device, a radio screen takes the radio, the
 // server did not answer) leaves its work on the SD card, but the request to deliver it is gone.

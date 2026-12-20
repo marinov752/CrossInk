@@ -263,6 +263,10 @@ class EpubReaderActivity final : public Activity {
   // caller returns), instead of a silent restart or the low-memory fallbacks.
   bool bookFusionRetryLayout(int targetPage, const char* stage);
   uint32_t bookFusionSectionRadioStamp = 0;
+  // Render task, after the section was loaded from its cache: true when that layout was built without its
+  // images for low memory and the chapter should be laid out again now (the caller drops the loaded section).
+  bool bookFusionRestoreImages();
+  int bookFusionImageRestoreSpine = -1;
   // Main task: the reader's memory state for policy::automaticStart().
   void bookFusionReaderMemory(bookfusion::policy::ReaderMemory& memory);
   // A page layout cancelled this job: its work runs again once the page turns have stopped.
