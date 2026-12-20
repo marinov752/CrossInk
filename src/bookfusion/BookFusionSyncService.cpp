@@ -553,8 +553,30 @@ void SyncService::handleFinished(NetJob* job) {
       exitDeliveryRequested_ = true;
     }
   }
+  if (job->kind == JobKind::Delivery) noteDeliveryEnded(deliveryCutOff_ || job->yieldedToLayout);
   hlsync::dropLists(*job);
   finishJob();
+}
+
+void SyncService::noteDeliveryEnded(const bool cutOff) {
+  deliveryCutOff_ = false;
+  // Cut off: what it left is looked for again at once when Home is next in front.
+  lastDeliveryMs_ = cutOff ? 0 : (millis() | 1U);
+}
+
+bool SyncService::unsentWorkWaits() {
+  if (!BOOKFUSION_STORE.canSync() || !BOOKFUSION_STORE.autoDeliveryEnabled()) return false;
+  if (hlsync::enabled() && hlsync::hasPending()) return true;
+  uint64_t ids[NetJob::kMaxItems] = {};
+  const size_t count = bookstate::listPending(ids, NetJob::kMaxItems);
+  if (count == 0) return false;
+  HeapObject<BookState> loaded;
+  if (!allocPreferPsram(loaded)) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (bookstate::load(ids[i], *loaded.get()) != bookstate::LoadStatus::Loaded) continue;
+    if (policy::homeResendWanted(*loaded.get())) return true;
+  }
+  return false;
 }
 
 void SyncService::noteCollected(NetJob& job) {
@@ -666,6 +688,7 @@ void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
     // An ESP-NOW or hotspot screen took the radio: the job must not touch it
     // again (no tear-down under it). Not waited for: poll() runs every loop.
     LOG_INF(TAG, "Radio taken by another screen: sync job revoked");
+    if (jobKindInFlight_ == JobKind::Delivery) deliveryCutOff_ = true;
     net::revokeRadio();
     worker().cancel();
   }
@@ -679,6 +702,23 @@ void SyncService::poll(const bool deliveryAllowed, const bool radioScreen) {
   }
   // B-M1: a cut-off job that has ended left its (revoked) radio on.
   if (!radioScreen) switchOffOrphanRadio();
+  // A-M1 / B-H3: the request to deliver lives in RAM only, so a delivery cut short left its work waiting for
+  // the next sleep or the next book close (File Transfer restarts the device right after it cancelled the
+  // job; a radio screen took the radio; the server did not answer). Home in front again, or for the first
+  // time after a boot: unsent work is delivered. The gates of an automatic job apply as ever (battery,
+  // memory, the Wi-Fi backoff).
+  policy::HomeResend resend;
+  resend.homeInFront = deliveryAllowed;
+  resend.homeWasInFront = homeInFront_;
+  resend.deliveryRequested = exitDeliveryRequested_;
+  resend.deliveryRunning = worker().busy() && jobKindInFlight_ == JobKind::Delivery;
+  resend.nowMs = millis();
+  resend.lastDeliveryMs = lastDeliveryMs_;
+  homeInFront_ = deliveryAllowed;
+  if (policy::homeResendDue(resend) && !book_ && unsentWorkWaits()) {
+    LOG_INF(TAG, "Home in front: unsent work is delivered");
+    exitDeliveryRequested_ = true;
+  }
   if (exitDeliveryRequested_ && deliveryAllowed && !book_ && !worker().busy() && !job_) {
     exitDeliveryRequested_ = false;
     startExitDelivery();
@@ -692,6 +732,7 @@ void SyncService::cancelAndWait(const bool callerTakesRadio) {
   if (callerTakesRadio) revokedOrphan_ = false;
   if (worker().busy()) {
     const bool readerJob = jobKindInFlight_ != JobKind::Delivery;
+    if (!readerJob) deliveryCutOff_ = true;
     worker().cancel();
     // Already cut off and still stuck: the radio is revoked, so there is nothing to wait for again (every
     // later step, the reader closing, sleep, a Wi-Fi screen, would wait its own 5 s).
@@ -735,13 +776,16 @@ size_t SyncService::fillPendingItems(NetJob& job, const policy::Trigger trigger,
   return job.itemCount;
 }
 
-// Called only after the reader captured a push (requestExitDelivery()), so a
-// skip always leaves something undelivered: log it.
+// Called only after the reader captured a push (requestExitDelivery()) or Home
+// found unsent work (unsentWorkWaits()), so a skip always leaves something
+// undelivered: log it.
 void SyncService::startExitDelivery() {
   if (!BOOKFUSION_STORE.autoDeliveryEnabled()) return;
   const Gate gate = automaticGate();
   if (gate != Gate::Ok) {
     if (gate != Gate::SignedOut) logSkip(JobKind::Delivery, gateName(gate));
+    // Home looks for unsent work again in a minute at the earliest (one skip line, not one per visit).
+    noteDeliveryEnded(false);
     return;
   }
   NetJob* job = newJob(JobKind::Delivery);
@@ -760,6 +804,7 @@ void SyncService::startExitDelivery() {
     return;
   }
   job->deadlineMs = policy::jobDeadline(millis(), policy::kAutoJobDeadlineMs);
+  deliveryCutOff_ = false;
   startJob(JobKind::Delivery);
 }
 
@@ -901,6 +946,7 @@ bool SyncService::syncOutsideReader(GfxRenderer& renderer) {
   applyPushResults(*job);
   const char* message = deliveryMessage(*job);
   finishJob();
+  noteDeliveryEnded(false);
   setStatus(message);
   showPopup(renderer, message);
   delay(kResultPopupMs);

@@ -193,7 +193,10 @@ class SyncService {
 
   // Main loop: applies finished jobs that are not the reader's and starts the
   // after-exit delivery when the worker is free and `deliveryAllowed` (the
-  // Home screen is in front: DESIGN §5.4 "after reader exit to Home"). When
+  // Home screen is in front: DESIGN §5.4 "after reader exit to Home"). Unsent
+  // work of an earlier delivery that was cut short is delivered too when Home
+  // comes to the front, which includes the first Home after a boot
+  // (policy::homeResendDue()). When
   // `radioScreen` (an ESP-NOW or hotspot screen took the radio), a running job
   // is revoked and cancelled without waiting.
   void poll(bool deliveryAllowed, bool radioScreen);
@@ -262,6 +265,10 @@ class SyncService {
   void dropPull(const NetJob& job);
   // A radio revoked from a cut-off job that nobody took (cancelAndWait(false)): off, once the job has ended.
   void switchOffOrphanRadio();
+  // SD: a pending position an automatic delivery may send, or queued highlight work (policy::homeResendWanted()).
+  bool unsentWorkWaits();
+  // A Delivery job ended (ran to its end, or was cut off: `cutOff`).
+  void noteDeliveryEnded(bool cutOff);
 
   HeapObject<OpenBook> book_;
   HeapObject<NetJob> job_;
@@ -269,6 +276,9 @@ class SyncService {
   bool readerJobReady_ = false;
   bool beginFailed_ = false;
   bool exitDeliveryRequested_ = false;
+  bool homeInFront_ = false;        // Home was in front at the last poll()
+  uint32_t lastDeliveryMs_ = 0;     // policy::HomeResend::lastDeliveryMs
+  bool deliveryCutOff_ = false;     // the running Delivery job was cancelled by another radio owner
   bool radioHeld_ = false;            // a reader job kept its radio for the highlight follow-up
   unsigned long keptRadioSince_ = 0;  // a finished, untaken reader job holds its radio since (0: none)
   bool forceSleepDelivery_ = false;

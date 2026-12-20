@@ -110,6 +110,17 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 
 ### Fixed
 
+- Unsent work is no longer left waiting for the next sleep. Opening File Transfer (or another screen that uses
+  the radio) right after closing a book cuts that sync off, and File Transfer restarts the device, so the
+  position stayed on the device until the next sleep or book close. Now the Home screen looks for unsent
+  positions and highlight changes each time it comes to the front, which includes the first Home screen after a
+  restart, and sends them. It does this at most once a minute, and it leaves a position that BookFusion holds
+  back because another device wrote a newer one (that is settled when the book is opened).
+- A jump to the BookFusion position that stops a few pages early is finished later. When the chapter's layout
+  made no progress for 20 seconds, the page shown was recorded as the place of the BookFusion position, so the
+  book stayed a few pages early and never corrected itself. Now the jump stays open: closing the book on that
+  page sends nothing and the next open goes to the BookFusion position again. Turning a page ends it, and the
+  page read on to is sent as usual.
 - Reading comes first. Turning to a page that is not laid out yet (a new chapter, or past the pages laid out so
   far) while BookFusion had Wi-Fi on could leave the layout short of memory: the page froze, a loading message
   appeared, the reader restarted and that sync was lost. Now the layout stops the sync at once, Wi-Fi goes off

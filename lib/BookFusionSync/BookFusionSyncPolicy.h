@@ -105,6 +105,30 @@ inline constexpr uint32_t kAutoJobDeadlineMs = 30000;
 // millis() deadline `budgetMs` from `nowMs`. Never 0 (0 means "no deadline" to the jobs).
 uint32_t jobDeadline(uint32_t nowMs, uint32_t budgetMs);
 
+// ---- unsent work ----------------------------------------------------------------
+// A delivery cut short (File Transfer restarts the device, a radio screen takes the radio, the
+// server did not answer) leaves its work on the SD card, but the request to deliver it is gone.
+// So unsent work is looked for whenever Home comes to the front, which includes the first Home
+// after a boot.
+
+// Not again within this long of the last delivery of this boot that ran to its end (going to and
+// fro between Home and another screen must not start a radio session each time).
+inline constexpr uint32_t kHomeResendMinMs = 60000;
+
+struct HomeResend {
+  bool homeInFront = false;        // now
+  bool homeWasInFront = false;     // at the last look
+  bool deliveryRequested = false;  // a delivery is asked for already (the reader closed)
+  bool deliveryRunning = false;    // ... or runs now
+  uint32_t nowMs = 0;
+  uint32_t lastDeliveryMs = 0;  // when the last delivery of this boot ended (0: none, or it was cut off)
+};
+// True when Home just came to the front and unsent work should be looked for.
+bool homeResendDue(const HomeResend& resend);
+// A pending push that look counts as unsent work: one an automatic delivery may send, and not one
+// held back by a conflict (only opening the book settles that).
+bool homeResendWanted(const BookState& state);
+
 // Automatic delivery (exit to Home, sleep, the push before an automatic
 // pull): only when a push is pending and the id is not known to be gone
 // (notFound). Check it BEFORE bringing up Wi-Fi. Manual syncs ignore it.
@@ -204,10 +228,19 @@ void noteJumpStarted(BookState& state);
 // nothing to record (the user turned a page or left the chapter first, so
 // their page is captured as usual). Returns true when the state changed.
 bool noteJumpLanded(BookState& state, const char* landedLocalCfi);
-// Capture rule while a jump of an earlier session never landed (landPending
-// on open): the page shown is not a reading position unless the user turned a
-// page in this open. True = skip the capture; on false with landPending set,
-// the caller ends it with noteJumpLanded(state, nullptr) and captures.
+// The layout stalled before the jump's target page was laid out (no new page
+// for a while): the page shown is short of the target and is not recorded as
+// the landing. The jump stays open (landPending kept: save the state). Closing
+// the book there pushes nothing and the next open goes to syncedCfi again; a
+// page turn ends it (unlandedJumpBlocksCapture()). Returns true when it stays
+// open. False (a push captured since, or no agreed position): the landing is
+// ended with nothing recorded, as noteJumpLanded(state, nullptr) does.
+bool noteJumpStalled(BookState& state);
+// Capture rule while a jump never landed (landPending: cut short in an earlier
+// session, or stalled in this one): the page shown is not a reading position
+// unless the user turned a page since. True = skip the capture; on false with
+// landPending set, the caller ends it with noteJumpLanded(state, nullptr) and
+// captures.
 bool unlandedJumpBlocksCapture(const BookState& state, bool userTurnedPage);
 // Rule 6 (Stay here): remoteUpdatedAt = updated_at, conflict cleared, and the
 // agreed position is cleared (syncedCfi/syncedLocalCfi) so the local position

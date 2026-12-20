@@ -80,6 +80,14 @@ bool simJumpKeepsRadio() {
   const char* value = std::getenv("CROSSINK_SIM_BF_JUMP_KEEPS_RADIO");
   return value && value[0] == '1';
 }
+
+// Simulator only, opt-in (test/bookfusion_e2e s19): CROSSINK_SIM_BF_JUMP_STALL_PAGES=N makes a jump's layout
+// look stalled N pages short of the target: the reader shows the page N pages before the one the jump put
+// on screen, and the refine is told that the target is not laid out yet. Unset: no effect.
+int simJumpStallPages() {
+  const char* value = std::getenv("CROSSINK_SIM_BF_JUMP_STALL_PAGES");
+  return value ? std::max(0, atoi(value)) : 0;
+}
 #endif
 
 // Smallest known word source offset of a page's text lines.
@@ -369,9 +377,10 @@ bool EpubReaderActivity::bookFusionCapture() {
     LOG_INF(TAG, "Capture skipped: unread book start, the agreed position is kept");
     return false;
   }
-  // A jump of an earlier session never landed (a restart or a crash cut it
-  // short): the page shown is where CrossInk reopened, not where the user
-  // read, unless a page was turned in this open.
+  // A jump never landed (a restart or a crash cut it short in an earlier
+  // session, or its layout stalled in this one): the page shown is where
+  // CrossInk reopened or stalled, not where the user read, unless a page was
+  // turned since.
   bool landingEnded = false;
   if (book->state.landPending) {
     const bool turned =
@@ -1080,9 +1089,10 @@ void EpubReaderActivity::bookFusionJumpTo(const bookfusion::DecodedPosition& tar
 // (BookState::syncedLocalCfi), so opening and closing the book there does not
 // push. The refine window opens when the target is first on screen (a slow
 // first layout of the chapter does not use it up) and stays open while the
-// layout makes progress; a stalled layout settles the jump on the page shown.
-// A page turn or another chapter first ends it with nothing recorded: the
-// user reads on from there.
+// layout makes progress. A stalled layout stops the refine with nothing
+// recorded and the jump kept open for the next open (A-H2, below). A page
+// turn or another chapter first ends it with nothing recorded: the user
+// reads on from there.
 void EpubReaderActivity::bookFusionAfterJump() {
   auto& sync = BFSYNC;
   OpenBook* book = sync.book();
@@ -1095,6 +1105,13 @@ void EpubReaderActivity::bookFusionAfterJump() {
     book->jumpBuiltPages = section->pageCount;
     book->jumpIdleUntilMs = now + kRefineIdleMs;
     book->jumpCatchUpUntilMs = now + kRefineCatchUpMaxMs;
+#ifdef SIMULATOR
+    if (const int back = simJumpStallPages(); back > 0 && book->jumpRefinePending) {
+      section->currentPage = std::max(0, section->currentPage - back);
+      book->jumpShownPage = section->currentPage;
+      requestUpdate();
+    }
+#endif
   }
   if (currentSpineIndex != book->jumpSpine || section->currentPage != book->jumpShownPage) {
     LOG_INF(TAG, "Jump left before it landed: spine=%d page=%d", currentSpineIndex, section->currentPage);
@@ -1103,7 +1120,16 @@ void EpubReaderActivity::bookFusionAfterJump() {
   }
   if (book->jumpRefinePending) {
     bool retry = false;
-    const auto page = bookFusionFindPage(book->jumpSourceOffset, book->jumpLayoutOffset, retry);
+    auto page = bookFusionFindPage(book->jumpSourceOffset, book->jumpLayoutOffset, retry);
+#ifdef SIMULATOR
+    const bool simStall = simJumpStallPages() > 0;
+    if (simStall) {
+      page.reset();
+      retry = true;
+    }
+#else
+    constexpr bool simStall = false;
+#endif
     if (!page && retry) {
       // The target lies in pages not laid out yet. A new page is progress; so is a rebuild catching up with
       // a partial cache, for a while.
@@ -1114,7 +1140,8 @@ void EpubReaderActivity::bookFusionAfterJump() {
         book->jumpIdleUntilMs = now + kRefineIdleMs;
       }
       if (!reached(now, book->jumpIdleUntilMs)) {
-        if (!sectionBuildWantsTick() && section->currentPage + 1 < static_cast<int>(section->pageCount)) {
+        if (!simStall && !sectionBuildWantsTick() &&
+            section->currentPage + 1 < static_cast<int>(section->pageCount)) {
           // The layout only runs a few pages ahead of the page shown: show the last page laid out (the
           // target is there or later), so it goes on.
           section->currentPage = section->pageCount - 1;
@@ -1123,7 +1150,26 @@ void EpubReaderActivity::bookFusionAfterJump() {
         }
         return;
       }
-      LOG_INF(TAG, "Jump refine stopped: the layout stalled at %u pages", static_cast<unsigned>(section->pageCount));
+      // A-H2: the page shown is short of the target. Recording it as the landing would make it the agreed
+      // position on this device: closing there pushed nothing, and no later open went on to the target.
+      // The jump stays open instead (BookState::landPending, saved): the refine stops, closing the book
+      // here still pushes nothing, the next open goes to the agreed position again (bookFusionReland()),
+      // and a page turn ends it (the user reads on from here: bookFusionCapture()).
+      LOG_INF(TAG, "Jump refine stopped: the layout stalled at %u pages, the jump stays open (spine=%d page=%d)",
+              static_cast<unsigned>(section->pageCount), currentSpineIndex, section->currentPage);
+      if (!book->stateReady || !policy::noteJumpStalled(book->state)) {
+        bookFusionEndJump(nullptr);
+        return;
+      }
+      // Again: the save before the jump may have failed, and only a saved landPending reaches the next open.
+      if (!sync.saveBookState()) LOG_ERR(TAG, "Stalled jump not saved: the next open cannot finish it");
+      book->jumpRefinePending = false;
+      book->landPending = false;  // this session's wait is over: the pull, the highlights and the capture go on
+      book->jumpShownPage = -1;
+      // "A page was turned" counts from the stalled page.
+      book->openSpine = currentSpineIndex;
+      book->openPage = section->currentPage;
+      return;
     } else if (page && *page != section->currentPage) {
       LOG_INF(TAG, "Jump refined: page %d -> %d", section->currentPage, *page);
       section->currentPage = *page;

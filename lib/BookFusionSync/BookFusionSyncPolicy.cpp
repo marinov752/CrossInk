@@ -121,6 +121,15 @@ uint32_t jobDeadline(const uint32_t nowMs, const uint32_t budgetMs) {
 
 bool autoPushAllowed(const BookState& state) { return state.pending.present && !state.notFound; }
 
+bool homeResendDue(const HomeResend& resend) {
+  if (!resend.homeInFront || resend.homeWasInFront) return false;
+  if (resend.deliveryRequested || resend.deliveryRunning) return false;
+  if (resend.lastDeliveryMs == 0) return true;
+  return resend.nowMs - resend.lastDeliveryMs >= kHomeResendMinMs;
+}
+
+bool homeResendWanted(const BookState& state) { return autoPushAllowed(state) && !state.conflict; }
+
 const char* pullActionName(const PullAction action) {
   switch (action) {
     case PullAction::NoRemotePosition:
@@ -254,6 +263,15 @@ bool noteJumpLanded(BookState& state, const char* landedLocalCfi) {
     changed = true;
   }
   return changed;
+}
+
+bool noteJumpStalled(BookState& state) {
+  if (state.pending.present || state.syncedCfi[0] == '\0') {
+    state.landPending = false;
+    return false;
+  }
+  state.landPending = true;
+  return true;
 }
 
 bool unlandedJumpBlocksCapture(const BookState& state, const bool userTurnedPage) {

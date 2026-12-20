@@ -41,6 +41,12 @@ checks that the firmware log contains none of them.
 | s16 | The split heap of s15b with a jump: the open pull (old placement, `blk=60000>30000`) jumps into chapter 4, which is not laid out yet, and its layout pauses for memory. The jump lands once, on a page past the chapter start, and is recorded. The reader does not restart, the automatic highlights follow-up starts no radio session while the reader is short on memory (`highlights skip:low_memory`, once), and closing the book after two page turns pushes one position past the target (one POST). |
 | s17 | Reading first: the open pull's GET is answered after 8 s, and DOWN at 3.5 s leaves the title page for chapter 1, which is not laid out, with 44000 bytes free (the layout needs 45056). The sync stops at once, the radio is off within 1 s and before the chapter is laid out, there is no low-heap abort and no restart, `sync.log` has `open ... skip:layout`, and the pull runs again once no page was turned for 5 s (answered, `http=404`). Closing pushes the page read on to. |
 | s18 | A job that does not notice the cancel (`CROSSINK_SIM_BF_STUCK_MS=14000`, as DNS or a TCP connect): closing the book cuts it off after one 5 s wait (radio revoked once, one `cancel_timeout`), closing the book again while it is still stuck does not wait again (under 1 s), the radio is switched off within 2 s of the job's end, and the next open connects by itself, pulls at once (the cut-off pull did not use up the 20 s limit) and switches the radio off again. |
+| s19 | A stalled jump (`CROSSINK_SIM_BF_JUMP_STALL_PAGES=3`: the page shown is 3 pages short of the target and the refine sees no layout progress for 20 s): the stalled page is not recorded (`landPending` stays, no `syncedLocalCfi`, no "Jump landed"), Back there sends nothing, and the next open goes to chapter 4 again without waiting for the network, lands 3 pages on, on the page holding `TARGETWORD`, and records it. |
+| s19b | The same stall, then one page turn and Back: one POST of the page read on to (before `TARGETWORD`), `landPending` cleared. |
+| s20 | Unsent work on Home: Back to Home starts the close delivery (its guard GET answers after 6 s), the power button (File Transfer) takes the radio and cuts it off, Back leaves File Transfer (the simulator restarts to Home as the device does): Home finds the unsent position and delivers it (one POST, nothing pending), with no sleep. |
+| s20b | The simulator ends 1.5 s into the close delivery (the restart into File Transfer): the position stays pending. The next boot starts on Home and sends guard GET + POST with no key pressed. |
+| s20c | The synced card booted again sends nothing from Home. A pending push marked `conflict` is not sent from Home either (it waits for the book to be opened). |
+| s21 | Sleep while a job is stuck (`CROSSINK_SIM_BF_STUCK_MS=14000`): one 5 s wait and one revocation, the reader's exit and the sleep delivery do not wait again (under 1.5 s from the cut-off to `deliver skip:busy_after_cancel`), and the queued position is sent by the open pull after the wake. |
 
 Stage 2 (highlights and notes <-> clippings, `hl_scenarios.py`). The SD card is seeded in the firmware's own
 formats (`bfhl.py`: clipping store v7, highlight map `b101.map`), and a phase that continues an earlier run
@@ -150,8 +156,9 @@ The pinned simulator (`.pio/libdeps/x4-pro-simulator/simulator`) has no screen-t
   largest block of the simulated internal heap), `CROSSINK_SIM_BF_SESSION_PIN_BYTES` (one allocation the
   first radio session of a boot makes and never frees: PSRAM, none in the simulator) and
   `CROSSINK_SIM_BF_OLD_SESSION_POLICY=1` (that allocation stays in internal RAM, as before the session
-  policy) and `CROSSINK_SIM_BF_STUCK_MS` (the first request of a boot is held that long without looking at
-  the cancel). A silent restart relaunches the process with the `*_AFTER_REBOOT` schedules.
+  policy), `CROSSINK_SIM_BF_STUCK_MS` (the first request of a boot is held that long without looking at
+  the cancel) and `CROSSINK_SIM_BF_JUMP_STALL_PAGES` (a jump's layout looks stalled that many pages short of
+  the target). A silent restart relaunches the process with the `*_AFTER_REBOOT` schedules.
 - Taps use logical 480x800 coordinates of the default theme (constants at the top of `e2e.py`).
   A layout change in Settings or Home may need them updated.
 

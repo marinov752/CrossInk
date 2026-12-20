@@ -1195,12 +1195,290 @@ def s18_cut_off_sync(ctx):
     return [res]
 
 
+def s19_stalled_jump(ctx):
+    """A-H2. The layout stalls short of the jump's target (simulator knob: the reader shows the page 3 pages
+    before the one the jump put on screen and the refine is told the target is not laid out yet, so the 20 s
+    refine window runs out with no new page). The page shown must not be recorded as the landing: the jump
+    stays open, closing the book there pushes nothing, and the next open goes to the target."""
+    book = ctx["book"]
+    target = ctx["target"]
+    t_off = target["sourceOffset"]
+    res = Result("s19", "A jump whose layout stalls short of the target stays open: the stalled page is not "
+                        "recorded, closing there pushes nothing, and the next open finishes the jump")
+    res_b = Result("s19b", "A page turn after a stalled jump ends it: the page read on to is pushed")
+    stall_env = {"CROSSINK_SIM_BF_JUMP_STALL_PAGES": "3"}
+
+    def stalled_page(log):
+        m = None
+        for line in log.splitlines():
+            m = re.search(r"Jump refine stopped: .*spine=(\d+) page=(\d+)", line) or m
+        return (int(m.group(1)), int(m.group(2))) if m else None
+
+    # --- s19: stall, close without a page turn, reopen -----------------------------------------------------
+    base = b.make_sd("s19-stalled-jump", open_book=True)
+    r = routes(get_route(b.remote_position(target, T_REMOTE, 65.77)), post_route())
+    code, log, reqs, snaps = b.run_sim(base, r, ["30000:BACK", "38000:QUIT"], shots=[(28000, "stalled")],
+                                       timeout=120, extra_env=stall_env, watch=[BOOK_JSON])
+    common_checks(res, log, reqs, code)
+    for line in req_summary(reqs):
+        res.note(line)
+    res.ok(any("Jump: reopen spine=4" in l for l in jumps(log)), "the open pull jumped into chapter 4",
+           "; ".join(jumps(log)))
+    stopped = b.grep(log, r"Jump refine stopped")
+    res.ok(len(stopped) == 1, "the refine stopped once after 20 s without a new page", "; ".join(stopped))
+    where = stalled_page(log)
+    res.ok(where is not None and where[0] == 4, "the stalled page is in chapter 4", str(where))
+    res.ok(not b.grep(log, r"Jump landed"), "the stalled page was not taken for the landing (no 'Jump landed')",
+           "; ".join(b.grep(log, r"Jump landed")))
+    recorded = [d for _, d in landed_states(snaps) if d.get("syncedLocalCfi")]
+    res.ok(not recorded, "no state ever recorded the stalled page (syncedLocalCfi)",
+           json.dumps(recorded[0]) if recorded else "")
+    st = state(base)
+    res.ok(st.get("syncedCfi") == target["cfi"] and st.get("landPending") is True and not st.get("pending") and
+           not st.get("syncedLocalCfi"),
+           "after closing: syncedCfi = remote cfi, landPending kept, nothing pending", json.dumps(st))
+    methods = [(q["method"], q["route"]) for q in reqs]
+    res.ok(methods == [("GET", "get")], "closing on the stalled page sent nothing (the open GET only)", str(methods))
+    res.ok(pending_ids(base) == [], "pending.json is empty", str(pending_ids(base)))
+
+    # Reopen with a layout that does not stall: the jump is finished without the network deciding it.
+    b.wait_pull_rate_limit(base)
+    base2 = b.clone_sd(base, "s19-stalled-jump-reopen", open_book=True)
+    code2, log2, reqs2, snaps2 = b.run_sim(base2, r, ["9000:BACK", "17000:QUIT"], shots=[(8000, "landed")],
+                                           watch=[BOOK_JSON])
+    common_checks(res, log2, reqs2, code2)
+    for line in req_summary(reqs2):
+        res.note("reopen: " + line)
+    res.ok(bool(b.grep(log2, r"Jump not landed before the last restart: back to spine=4")),
+           "reopen: the open jump is taken up again (back to chapter 4)", "; ".join(jumps(log2)))
+    landed = [l for l in jumps(log2) if "Jump landed: spine=4" in l]
+    res.ok(len(landed) == 1, "reopen: the jump landed", "; ".join(jumps(log2)))
+    st2 = state(base2)
+    res.ok(st2.get("syncedCfi") == target["cfi"] and not st2.get("landPending") and not st2.get("pending") and
+           bool(st2.get("syncedLocalCfi")),
+           "reopen: the landing is recorded (syncedLocalCfi), landPending cleared, nothing pending",
+           json.dumps(st2))
+    page_start = book.decode([st2["syncedLocalCfi"]])[0] if st2.get("syncedLocalCfi") else None
+    res.ok(page_start is not None and page_start.get("spineIndex") == 4 and
+           page_start.get("sourceOffset", t_off + 1) <= t_off,
+           "reopen: the landed page starts in chapter 4 at or before TARGETWORD",
+           json.dumps(page_start) if page_start else "none")
+    m = re.search(r"page=(\d+)", landed[0]) if landed else None
+    res.ok(m is not None and where is not None and int(m.group(1)) == where[1] + 3,
+           "reopen: the landed page is 3 pages past the stalled one (the page of the target)",
+           "stalled %s, landed %s" % (where, m.group(1) if m else None))
+    posts = [q for q in reqs2 if q["method"] == "POST"]
+    res.ok(not posts, "reopen: closing on the landed page pushes nothing", "; ".join(req_summary(posts)))
+
+    # Reopen once more and turn one page: the push is the page after the landed one, so that one held the target.
+    b.wait_pull_rate_limit(base2)
+    base3 = b.clone_sd(base2, "s19-stalled-jump-next", open_book=True)
+    code3, log3, reqs3, _ = b.run_sim(base3, r, ["5000:DOWN", "6500:BACK", "14000:QUIT"])
+    common_checks(res, log3, reqs3, code3)
+    res.ok(not jumps(log3), "second reopen: nothing moves the reader", "; ".join(jumps(log3)))
+    posts = [q for q in reqs3 if q["method"] == "POST"]
+    next_start = book.decode([posts[0]["json"]["cfi"]])[0] if posts and posts[0]["json"] else None
+    res.ok(page_start is not None and next_start is not None and next_start.get("spineIndex") == 4 and
+           page_start["sourceOffset"] <= t_off < next_start.get("sourceOffset", -1),
+           "TARGETWORD (sourceOffset %d) lies on the landed page" % t_off,
+           "page [%s, %s)" % (page_start and page_start.get("sourceOffset"),
+                              next_start and next_start.get("sourceOffset")))
+    res.note("screenshots: %s/shots/stalled.png, %s/shots/landed.png (shows 'TARGETWORD')" % (base, base2))
+
+    # --- s19b: stall, then a page turn: the user reads on from the stalled page ---------------------------
+    base = b.make_sd("s19b-stalled-jump-turn", open_book=True)
+    code, log, reqs, snaps = b.run_sim(base, r, ["30000:DOWN", "33000:BACK", "41000:QUIT"], timeout=120,
+                                       extra_env=stall_env, watch=[BOOK_JSON])
+    common_checks(res_b, log, reqs, code)
+    for line in req_summary(reqs):
+        res_b.note(line)
+    res_b.ok(len(b.grep(log, r"Jump refine stopped")) == 1 and not b.grep(log, r"Jump landed"),
+             "the jump stalled and was not recorded as landed", "; ".join(jumps(log)))
+    posts = [q for q in reqs if q["method"] == "POST"]
+    pushed = book.decode([posts[0]["json"]["cfi"]])[0] if len(posts) == 1 and posts[0].get("json") else None
+    first_word = min(off for spine, off in book.encodes if spine == 4)
+    res_b.ok(pushed is not None and pushed.get("spineIndex") == 4 and
+             first_word < pushed.get("sourceOffset", -1) < t_off,
+             "one POST on close: the page read on to, in chapter 4 before TARGETWORD (2 pages short of it)",
+             json.dumps(pushed) if pushed else "; ".join(req_summary(posts)))
+    st = state(base)
+    res_b.ok(bool(posts) and st.get("syncedCfi") == posts[-1]["json"]["cfi"] and not st.get("landPending") and
+             not st.get("pending"), "final state: the pushed page is agreed, no landPending, nothing pending",
+             json.dumps(st))
+    return [res, res_b]
+
+
+def s20_resend_unsent(ctx):
+    """A-M1 / B-H3. A delivery cut short is sent again when Home is next in front, and after a restart."""
+    res = Result("s20", "File Transfer opened right after closing a book cuts the delivery; back on Home the "
+                        "position is delivered at once, without a sleep or another book close")
+    res_b = Result("s20b", "A delivery lost to a restart (File Transfer restarts the device) is sent on the first "
+                           "Home after the boot")
+    res_c = Result("s20c", "Nothing unsent: Home sends no request at boot; a push held back by a conflict is not "
+                           "sent again from Home")
+    not_found = {"status": 404, "body": {"error": "not_found"}}
+    slow_guard = {"status": 404, "body": {"error": "not_found"}, "delay_ms": 6000}
+    settings = {"shortPwrBtn": 13, "longPwrBtn": 0}  # short power press = File Transfer
+
+    def deliveries(base):
+        text = b.sd_text(base, "/.crosspoint/bookfusion/sync.log") or ""
+        return [l for l in text.splitlines() if " deliver " in l]
+
+    # --- s20: in one session --------------------------------------------------------------------------------
+    # The open pull gets 404 (nothing on BookFusion). One page forward, Back at 5.5 s: the close delivery's
+    # guard GET is answered after 6 s. The power button at 7.5 s opens File Transfer (its mode list), which
+    # takes the radio: the delivery is cancelled. Back at 10.5 s returns to Home.
+    base = b.make_sd("s20-file-transfer", open_book=True, settings=settings)
+    r = routes(get_route(responses=[not_found, slow_guard, not_found]), post_route())
+    r["highlights"] = {"101": []}
+    r["highlight_dump"] = "highlights.json"
+    # After a restart (only if File Transfer restarts the simulator on the way back): wait on Home, then end.
+    env = {"CROSSPOINT_SIM_INPUT_SCRIPT_AFTER_REBOOT": "12000:QUIT"}
+    code, log, reqs, _ = b.run_sim(base, r, ["4000:DOWN", "5500:BACK", "7500:POWER", "10500:BACK", "20000:QUIT"],
+                                   shots=[(9500, "file-transfer"), (18000, "home")], timeout=90, extra_env=env)
+    common_checks(res, log, reqs, code)
+    for line in req_summary(reqs):
+        res.note(line)
+    for line in deliveries(base):
+        res.note("sync.log: " + line)
+    lines = log.splitlines()
+
+    def find(pattern, start=0):
+        return next((i for i, l in enumerate(lines) if i >= start and re.search(pattern, l)), None)
+
+    i_home = find(r"Entering activity: Home")
+    i_ft = find(r"Entering activity: CrossPointWebServer", i_home or 0)
+    res.ok(i_home is not None and i_ft is not None, "the book was closed to Home and File Transfer opened after it",
+           "home@%s file transfer@%s" % (i_home, i_ft))
+    posts = [q for q in reqs if q["method"] == "POST"]
+    i_home2 = find(r"Entering activity: Home", (i_ft or 0) + 1)
+    res.ok(i_home2 is not None, "Back returned to Home")
+    i_resend = find(r"\[BFSYNC\] Home in front: unsent work is delivered", i_ft or 0)
+    res.ok(i_resend is not None, "back on Home the unsent position was found and its delivery started")
+    res.ok(len(posts) == 1, "the position was delivered: one POST", "; ".join(req_summary(reqs)))
+    st = state(base)
+    res.ok(bool(posts) and st.get("syncedCfi") == posts[0]["json"]["cfi"] and not st.get("pending") and
+           pending_ids(base) == [], "final state: the pushed page is agreed, nothing pending", json.dumps(st))
+    res.ok(any(" http=200 synced " in l for l in deliveries(base)), "sync.log: deliver ... synced",
+           "; ".join(deliveries(base)))
+    res.ok(not b.grep(log, r"Entering activity: Sleep"), "no sleep was needed")
+
+    # --- s20b: the delivery lost to a restart, sent at the next boot ---------------------------------------
+    # The same close, but the simulator ends 1.5 s into the delivery (as the restart into File Transfer does:
+    # it cancels the job and reboots). The next boot starts on Home with no input at all.
+    base = b.make_sd("s20b-restart-cut", open_book=True)
+    r = routes(get_route(responses=[not_found, slow_guard, not_found]), post_route())
+    r["highlights"] = {"101": []}
+    r["highlight_dump"] = "highlights.json"
+    code, log, reqs, _ = b.run_sim(base, r, ["4000:DOWN", "5500:BACK", "7000:QUIT"], timeout=60)
+    res_b.ok(code == 0, "first run ended", "exit %d" % code)
+    st = state(base)
+    local = (st.get("pending") or {}).get("cfi")
+    res_b.ok(bool(local) and pending_ids(base) == ["101"] and not any(q["method"] == "POST" for q in reqs),
+             "the restart cut the delivery: the position is still pending, no POST", json.dumps(st.get("pending")))
+    base2 = b.clone_sd(base, "s20b-boot-resend", open_book=False)
+    r2 = routes(get_route(status=404, body={"error": "not_found"}), post_route())
+    r2["highlights"] = {"101": []}
+    r2["highlight_dump"] = "highlights.json"
+    code, log, reqs, _ = b.run_sim(base2, r2, ["12000:QUIT"], shots=[(10000, "home")], timeout=60)
+    common_checks(res_b, log, reqs, code)
+    for line in req_summary(reqs):
+        res_b.note("boot: " + line)
+    res_b.ok(bool(b.grep(log, r"\[BFSYNC\] Home in front: unsent work is delivered")),
+             "boot: Home found the unsent position")
+    res_b.ok([q["method"] for q in reqs] == ["GET", "POST"], "boot: guard GET + POST with no key pressed",
+             str([q["method"] for q in reqs]))
+    post = next((q for q in reqs if q["method"] == "POST"), None)
+    res_b.ok(post is not None and (post["json"] or {}).get("cfi") == local, "boot: the pending position is the one sent")
+    st = state(base2)
+    res_b.ok("pending" not in st and pending_ids(base2) == [], "boot: nothing pending afterwards", json.dumps(st))
+
+    # --- s20c: no loop, no needless radio ------------------------------------------------------------------
+    # Booting the synced card again: nothing is unsent, so Home sends nothing and starts no radio session.
+    base3 = b.clone_sd(base2, "s20c-boot-nothing", open_book=False)
+    code, log, reqs, _ = b.run_sim(base3, r2, ["8000:QUIT"], timeout=60)
+    common_checks(res_c, log, reqs, code)
+    res_c.ok(not reqs and not b.grep(log, r"Home in front: unsent work"), "nothing unsent: no request at boot",
+             "; ".join(req_summary(reqs)))
+    # A pending push held back by a conflict (BookFusion has a newer write): Home leaves it for the next open.
+    base4 = b.clone_sd(base, "s20c-boot-conflict", open_book=False)
+    path = os.path.join(base4, "sd", ".crosspoint", "bookfusion", "book_%d.json" % b.BOOK_ID)
+    doc = json.load(open(path))
+    doc["conflict"] = True
+    b.write_json(path, doc)
+    code, log, reqs, _ = b.run_sim(base4, r2, ["8000:QUIT"], timeout=60)
+    common_checks(res_c, log, reqs, code)
+    st = state(base4)
+    res_c.ok(not reqs and bool((st.get("pending") or {}).get("cfi")),
+             "conflict: no request from Home, the push stays pending for the next open",
+             "; ".join(req_summary(reqs)) + " " + json.dumps(st.get("pending")))
+    return [res, res_b, res_c]
+
+
+def s21_sleep_with_stuck_job(ctx):
+    """A-H8 / B-M5. Sleep while a sync job is stuck (as in DNS or a TCP connect): the job is waited for once
+    (5 s), not again by the reader's exit and by the sleep delivery, and the unsent position stays queued."""
+    res = Result("s21", "Sleep while a sync job is stuck: one 5 s wait in all, the position stays queued and "
+                        "is sent after the wake")
+    # The first request of each boot is stuck for 14 s (simulator knob). DOWN at 2 s turns a page (its layout
+    # stops the pull, which does not notice). SLEEP at 5 s: one wait, then the radio is revoked; the reader's
+    # exit captures the page and the sleep delivery finds the worker still busy. Wake at 30 s: the open pull
+    # sends the queued position first.
+    r = routes(get_route(status=404, body={"error": "not_found"}), post_route())
+    r["highlights"] = {"101": []}
+    r["highlight_dump"] = "highlights.json"
+    base = b.make_sd("s21-sleep-stuck-job", open_book=True)
+    env = {"CROSSINK_SIM_BF_STUCK_MS": "14000"}
+    code, log, reqs, _ = b.run_sim(base, r, ["2000:DOWN", "5000:SLEEP", "30000:CONFIRM"], after_wake=["22000:QUIT"],
+                                   timeout=120, extra_env=env)
+    common_checks(res, log, reqs, code)
+    for line in req_summary(reqs):
+        res.note(line)
+    synclog = b.sd_text(base, "/.crosspoint/bookfusion/sync.log") or ""
+    for line in synclog.splitlines():
+        res.note("sync.log: " + line)
+    boots = log.split("Render task started")
+    first = (boots[1] if len(boots) > 1 else log).splitlines()
+
+    def log_ms(line):
+        m = re.match(r"\s*\[(\d+)\]", line or "")
+        return int(m.group(1)) if m else None
+
+    def find(pattern):
+        return next((l for l in first if re.search(pattern, l)), None)
+
+    revoked = [l for l in first if "Sync worker still busy after cancel: radio revoked" in l]
+    res.ok(len(revoked) == 1, "going to sleep cut the stuck job off after one wait (radio revoked once)",
+           "%d times" % len(revoked))
+    again = [l for l in first if "Sync job already cut off: not waiting again" in l]
+    res.ok(len(again) >= 1, "the later steps of the sleep (reader exit, sleep delivery) did not wait again",
+           "%d times" % len(again))
+    busy = find(r"deliver book=0 http=0 skip:busy_after_cancel")
+    res.ok(busy is not None and synclog.count(" skip:busy_after_cancel ") == 1,
+           "sync.log: the sleep delivery was skipped once (the worker was still busy)")
+    t_revoked, t_busy = log_ms(revoked[0] if revoked else None), log_ms(busy)
+    res.ok(t_revoked is not None and t_busy is not None and t_busy - t_revoked < 1500,
+           "from the cut-off to the skipped sleep delivery: under 1.5 s (it was 5 s more per step)",
+           "revoked @%s ms, sleep delivery skipped @%s ms" % (t_revoked, t_busy))
+    res.ok(t_busy is not None and t_busy < 5000 + 5000 + 2000, "the device was on its way to sleep within 7 s of "
+           "the key", "sleep delivery decided @%s ms (key at 5000)" % t_busy)
+    # After the wake: the queued position goes out with the open pull.
+    posts = [q for q in reqs if q["method"] == "POST"]
+    st = state(base)
+    res.ok(len(posts) == 1 and not st.get("pending") and pending_ids(base) == [] and
+           st.get("syncedCfi") == posts[0]["json"]["cfi"],
+           "after the wake the queued position was sent (one POST, nothing pending)",
+           "%d POST; %s" % (len(posts), json.dumps(st)))
+    return [res]
+
+
 import hl_scenarios  # noqa: E402  (stage-2 scenarios h01-h11; s13 covers "Highlights & notes" Off)
 
 SCENARIOS = [s01_settings, s02_sign_in, s03_s04_jump_and_push, s05_sleep, s06_conflict, s07_open_sync_modes,
              s08_close_manual, s09_errors, s10_title_link, s11_sync_sleep, s12_highlights, s13_highlights_off,
              s14_slow_jump, s15_heap_split, s16_heap_split_jump,
-             s17_page_turn_during_sync, s18_cut_off_sync]
+             s17_page_turn_during_sync, s18_cut_off_sync, s19_stalled_jump, s20_resend_unsent,
+             s21_sleep_with_stuck_job]
 SCENARIOS += hl_scenarios.HL_SCENARIOS
 
 

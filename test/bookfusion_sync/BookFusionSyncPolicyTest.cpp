@@ -950,6 +950,104 @@ TEST(BookFusionPolicy, ScenarioCutShortJumpDoesNotOverwriteRemote) {
 
 // A-M5: a pull that was cut off (a page layout took the radio, the deadline, no Wi-Fi, the reader closed) must
 // not make the 20 s limit refuse the retry or the next open.
+// A-H2: the layout stalled a few pages before the jump's target. The page shown must not become the
+// agreed position (opening and closing there would push nothing and never correct itself).
+TEST(BookFusionPolicy, ScenarioStalledJumpStaysOpen) {
+  auto state = makeState();
+  auto remote = makeRemote(kCfiK, kT2);
+  applyJump(*state, *remote, nullptr);
+  noteJumpStarted(*state);
+  // The layout stalled on the page encoded as kCfiB, short of kCfiK.
+  ASSERT_TRUE(noteJumpStalled(*state));
+  EXPECT_TRUE(state->landPending);
+  EXPECT_STREQ(state->syncedCfi, kCfiK);
+  EXPECT_STREQ(state->syncedLocalCfi, "");  // the stalled page is not recorded as the landing
+  // Closing there without a page turn pushes nothing.
+  EXPECT_TRUE(unlandedJumpBlocksCapture(*state, false));
+  EXPECT_FALSE(state->pending.present);
+  // The next open sees an unlanded jump and the local position as unchanged: it goes to kCfiK again, and a
+  // newer remote write still moves the reader silently.
+  EXPECT_TRUE(localUnchangedSinceSync(*state, kCfiB, false));
+  // That jump lands: recorded, and closing there pushes nothing.
+  EXPECT_TRUE(noteJumpLanded(*state, kCfiL));
+  EXPECT_FALSE(state->landPending);
+  EXPECT_EQ(capturePosition(*state, payload(kCfiL), 1000), CaptureAction::Unchanged);
+
+  // A page turn after the stall: the user reads on from the stalled page, so their page is pushed.
+  auto readOn = makeState();
+  applyJump(*readOn, *remote, nullptr);
+  noteJumpStarted(*readOn);
+  ASSERT_TRUE(noteJumpStalled(*readOn));
+  ASSERT_FALSE(unlandedJumpBlocksCapture(*readOn, true));
+  EXPECT_TRUE(noteJumpLanded(*readOn, nullptr));
+  EXPECT_EQ(capturePosition(*readOn, payload(kCfiC), 1000), CaptureAction::StoredPending);
+  EXPECT_STREQ(readOn->pending.cfi, kCfiC);
+  EXPECT_FALSE(readOn->landPending);
+}
+
+TEST(BookFusionPolicy, StalledJumpWithNothingAgreedEnds) {
+  // A push captured since the jump: the landing is over, the push is kept.
+  auto state = makeState();
+  noteJumpStarted(*state);
+  setPending(*state, kCfiB);
+  EXPECT_FALSE(noteJumpStalled(*state));
+  EXPECT_FALSE(state->landPending);
+  EXPECT_TRUE(state->pending.present);
+  // No agreed position to go back to.
+  auto fresh = makeState("");
+  noteJumpStarted(*fresh);
+  EXPECT_FALSE(noteJumpStalled(*fresh));
+  EXPECT_FALSE(fresh->landPending);
+}
+
+// A-M1 / B-H3: unsent work is looked for when Home comes to the front (and so after a boot).
+TEST(BookFusionPolicy, HomeResend) {
+  HomeResend in;
+  in.homeInFront = true;
+  in.homeWasInFront = false;
+  in.nowMs = 5000;
+  EXPECT_TRUE(homeResendDue(in));  // the first Home of a boot
+  in.homeWasInFront = true;
+  EXPECT_FALSE(homeResendDue(in));  // Home stays in front: once per entry
+  in.homeInFront = false;
+  EXPECT_FALSE(homeResendDue(in));
+  in.homeWasInFront = false;
+  EXPECT_FALSE(homeResendDue(in));  // another screen
+
+  in.homeInFront = true;
+  in.deliveryRequested = true;  // the reader closed: that delivery is on its way
+  EXPECT_FALSE(homeResendDue(in));
+  in.deliveryRequested = false;
+  in.deliveryRunning = true;
+  EXPECT_FALSE(homeResendDue(in));
+  in.deliveryRunning = false;
+
+  // Not within a minute of a delivery that ran to its end.
+  in.lastDeliveryMs = 4000;
+  in.nowMs = 4000 + kHomeResendMinMs - 1;
+  EXPECT_FALSE(homeResendDue(in));
+  in.nowMs = 4000 + kHomeResendMinMs;
+  EXPECT_TRUE(homeResendDue(in));
+  // millis() wrapped.
+  in.lastDeliveryMs = UINT32_MAX - 999;
+  in.nowMs = kHomeResendMinMs - 1001;
+  EXPECT_FALSE(homeResendDue(in));
+  in.nowMs = kHomeResendMinMs - 1000;
+  EXPECT_TRUE(homeResendDue(in));
+}
+
+TEST(BookFusionPolicy, HomeResendCountsOnlyWhatADeliveryCanSend) {
+  auto state = makeState();
+  EXPECT_FALSE(homeResendWanted(*state));  // nothing pending
+  setPending(*state, kCfiB);
+  EXPECT_TRUE(homeResendWanted(*state));
+  state->conflict = true;  // held back until the book is opened
+  EXPECT_FALSE(homeResendWanted(*state));
+  state->conflict = false;
+  state->notFound = true;  // the id is gone
+  EXPECT_FALSE(homeResendWanted(*state));
+}
+
 TEST(BookFusionPolicy, DroppedPullDoesNotUseUpTheRateLimit) {
   auto state = makeState();
   notePullStarted(*state, 1000);
