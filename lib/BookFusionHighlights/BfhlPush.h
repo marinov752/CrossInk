@@ -31,10 +31,10 @@ enum class OpResult : uint8_t {
   LostReply,        // POST 2xx without a readable id: the next search adopts it
   Rejected,         // 4xx
   Done,             // PATCH/DELETE 2xx
-  Gone,             // 404, or absent from a complete list
+  Gone,             // 404, or absent from a complete list (a DELETE then waits for a second such list)
   SkippedConflict,  // PATCH: the remote value moved since the base (the reconcile merges)
   SkippedEdited,    // DELETE: edited on BookFusion after the local removal (the edit wins)
-  Dropped,          // AdoptDelete: nothing to adopt in a complete list
+  Dropped,          // AdoptDelete: nothing to adopt in a complete list (given up after the second one)
   Failed,           // network error or 5xx
 };
 const char* opKindName(OpKind kind);
@@ -86,10 +86,14 @@ struct BookPush {
 // wait until a reconcile with a list checked the edition (kMapFlagEditionChecked, R6). Returns the number
 // of operations.
 size_t buildPush(Map& map, uint64_t bookId, BookPush& out, size_t maxOps = kMaxOpsPerBook);
+// Tests only: the ArduinoJson::Allocator* the request bodies are built with (nullptr: the default one), to
+// show that a body that could not be built whole is never sent.
+void setPushJsonAllocatorForTest(void* allocator);
 
 // Scans a search list: presence of claimed ids, remote note/colour of patch/delete targets, and adoption
 // candidates for creates (strong: same chapter and offsets; weak: same chapter and quote, only when the
-// quote is unique in its chapter). Sets listComplete from httpOk, the list and the total-count header.
+// quote is unique in its chapter). Sets listComplete from httpOk, the list and the total-count header
+// (listComplete(): the header must name exactly the number of highlights read; -1 = no usable header).
 // `stop` (optional) is polled per element: a stopped scan is incomplete (no POST, no DELETE).
 void scanList(ListParser& parser, ByteSource& source, BookPush& push, bool httpOk, long totalCount,
               ListParser::StopFn stop = nullptr, void* stopContext = nullptr);
@@ -124,6 +128,32 @@ PushCounts countPush(const BookPush& push);
 // could do nothing and the next one would do the same.
 enum class DeliveryOutcome : uint8_t { NotCounted, Succeeded, Failed };
 DeliveryOutcome deliveryOutcome(int searchStatus, const BookPush& push);
+
+// ---- BookFusion is overloaded (B-M4) ---------------------------------------------------------------------
+// A 429 (too many requests) or 503 (unavailable) answer ends the book's batch at once: the requests not sent
+// stay queued (before, up to kMaxOpsPerBook more requests followed). The job stores a "not before" time and
+// automatic syncs wait until then; a manual sync still goes out.
+inline constexpr uint32_t kBusyDefaultSeconds = 5 * 60;  // no usable Retry-After
+inline constexpr uint32_t kBusyMinSeconds = 30;
+inline constexpr uint32_t kBusyMaxSeconds = 30 * 60;  // never held back longer, whatever the header or clock says
+inline bool serverBusyStatus(const int status) { return status == 429 || status == 503; }
+// Seconds to wait from a Retry-After header given as delay seconds (digits, spaces around them allowed),
+// kept within [kBusyMinSeconds, kBusyMaxSeconds]. The HTTP-date form, an absent header (null) or anything
+// else gives kBusyDefaultSeconds.
+uint32_t retryAfterSeconds(const char* header, size_t length);
+// Automatic work waits: `notBefore` (unix seconds, 0: none) is still ahead of `now`, by no more than
+// kBusyMaxSeconds. A time further ahead is a clock that was set back, or a damaged value: it does not hold
+// anything back. Without a clock (`now` 0) nothing waits on this.
+inline bool serverBusyAt(const uint32_t now, const uint32_t notBefore) {
+  return now != 0 && notBefore > now && notBefore - now <= kBusyMaxSeconds;
+}
+
+// The wait ends early when a later job got an ordinary answer to a highlight search (a manual sync: automatic
+// ones wait) and no 429 / 503 with it: BookFusion is answering again. `busySeconds`: what that job stored (0:
+// no such answer); `searchStatus`: the last search of one of its books.
+inline bool serverBusyOver(const uint32_t busySeconds, const int searchStatus) {
+  return busySeconds == 0 && searchStatus >= 200 && searchStatus < 300;
+}
 
 }  // namespace hl
 }  // namespace bookfusion

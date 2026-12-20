@@ -26,6 +26,9 @@ inline constexpr uint8_t kPlacerVersion = 2;  // bump when placement rules chang
 inline constexpr size_t kMaxQueriesPerPass = 64;
 inline constexpr uint16_t kMaxPassesPerReconcile = 120;  // the rest of the work waits for the next sync
 inline constexpr size_t kMaxTitleBytes = 47;
+// Complete lists in a row that are "suspicious" in the same way (the same number of paired highlights
+// missing) before the device asks whether they were deleted on BookFusion (a manual sync then removes them).
+inline constexpr uint8_t kSuspiciousAskLists = 3;
 
 // Colours: 0x00RRGGBB for "#rrggbb", or one of these.
 inline constexpr uint32_t kColourNone = 0x01000000;    // no colour (absent, null or "")
@@ -86,6 +89,10 @@ inline constexpr uint16_t kFlagAwaitList = 1u << 11;
 // Paired: the base note is one this device sent (a create, or a PATCH BookFusion accepted). A pull that
 // replaces it with a note that does not contain it keeps a copy in the recovery file (interop F2).
 inline constexpr uint16_t kFlagNoteSent = 1u << 12;
+// Paired: BookFusion refused (4xx) the PATCH of the local note as it is now. The note stays on the device
+// and the agreed base stays as it was; it is not sent again until it is edited here or changes on
+// BookFusion (then the two are merged). Without this mark every delivery would repeat the refused PATCH.
+inline constexpr uint16_t kFlagNoteRejected = 1u << 13;
 
 // One row of the per-book mapping file. Fixed part; texts live in Map::texts.
 struct MapEntry {
@@ -132,6 +139,10 @@ inline constexpr uint8_t kRemotePdf = 1u << 1;         // start_x...: a PDF high
 inline constexpr uint8_t kRemoteNoteLong = 1u << 2;    // note longer than kMaxTextBytes
 inline constexpr uint8_t kRemoteQuoteLong = 1u << 3;   // quote longer than kMaxTextBytes
 inline constexpr uint8_t kRemoteHasChapter = 1u << 4;  // chapter_index is an integer
+// The element was larger than the list parser's element buffer (a very long note or quote): only its id,
+// chapter, offsets, colour, times and note hash were read. It has no quote (quoteCps == 0) and its texts
+// cannot be read back, so it is never imported; it still counts as present on BookFusion.
+inline constexpr uint8_t kRemoteOversize = 1u << 5;
 
 struct RemoteRec {
   uint64_t quoteHash = 0;   // normalized quote (BfhlText)

@@ -3,7 +3,9 @@
 // Streaming reader for the reply of POST /api/user/highlights/search (a top-level JSON array), kept on
 // SD as the book's list file. Each element is located by a string-aware bracket scan and parsed on its own
 // with an ArduinoJson filter, so memory is bounded by one element, not by the list. An element larger than
-// the element buffer is skipped by the scan and makes the list incomplete.
+// the element buffer (one very long note or quote) is read a second time as a stream that keeps only what
+// tells the highlight apart and shows an edit: id, book, chapter, offsets, colour, times and the note hash
+// (RemoteRec with kRemoteOversize, no quote). One such highlight so no longer makes the whole list partial.
 //
 // Memory (R8, design 6.2): begin() allocates everything once: the element buffer, the filters, and a bump
 // arena that every element's JSON document lives in (reset per element, no malloc per highlight). Both are
@@ -45,14 +47,36 @@ struct ListStats {
   uint32_t elements = 0;   // elements seen
   uint32_t kept = 0;       // elements handed to the callback
   uint32_t bad = 0;        // not an object, unparsable, bad id, other book
-  uint32_t oversize = 0;   // larger than the element buffer
+  uint32_t oversize = 0;   // larger than the element buffer and not readable as a stream either (not kept)
+  uint32_t large = 0;      // larger than the element buffer, kept by their essentials (kRemoteOversize)
   uint32_t pdf = 0;        // PDF highlights (kept, flagged)
   bool truncated = false;  // more than kMaxRemote elements: reading stopped there
   bool stopped = false;    // the caller stopped the parse (deadline, cancel)
-  // Complete: every element of the closed array was read and kept. Callers also require HTTP 2xx and
-  // a total-count header (when present) <= kept.
+  // Complete: every element of the closed array was read and kept. Callers also require HTTP 2xx and a
+  // total-count header that names exactly the number kept (listComplete()).
   bool complete() const { return closed && bad == 0 && oversize == 0 && !truncated && !stopped && kept == elements; }
 };
+
+// The value of the search reply's total-count header: decimal digits only (spaces around them allowed), at
+// most nine. -1 for anything else (absent, empty, signed, a fraction, text after the number, two values).
+long parseTotalCount(const char* text, size_t length);
+// Whether a decision may rest on a highlight being ABSENT from this list (a remote deletion, a create that
+// must not duplicate, a DELETE): the list was read to its end and BookFusion's own count says it is the whole
+// list. An unknown count (no header, a second header, not a number) or one that differs from the number
+// kept, either way, is not complete: BookFusion sends the full list with its count, so anything else is a
+// reply that was cut, cached or is not the list.
+inline bool listComplete(const ListStats& stats, const long totalCount) {
+  return stats.complete() && totalCount >= 0 && static_cast<unsigned long>(totalCount) == stats.kept;
+}
+// "List too large": a reply this device cannot take whole. BookFusion sends a book's full list in one reply
+// and has no second page (page=2 is an error), so there is nothing to fetch in parts: the list stays partial
+// (imports and note changes still apply, nothing is created or deleted from it) and the log names the reason.
+// The two limits: more highlights than `kMaxRemote` (ListStats::truncated), or a reply body larger than the
+// list file may grow. `contentLength` is the reply's content-length header (null when absent or sent twice).
+inline bool replyTooLarge(const char* contentLength, const size_t length, const size_t maxBytes) {
+  const long bytes = parseTotalCount(contentLength, length);
+  return bytes >= 0 && static_cast<unsigned long>(bytes) > maxBytes;
+}
 
 // Texts of one element, read again by file offset (imports and merges).
 struct RemoteTexts {
@@ -104,6 +128,9 @@ class ListParser {
   // One element at the scan position; false when the list is over.
   bool parseNext(RecordFn fn, void* context);
   bool parseElement(size_t length, uint64_t bookId, uint32_t offset, RemoteRec& out);
+  // An element that did not fit the buffer, read again from `offset` as a stream. False when it is not a
+  // highlight of this book (bad) or the scratch buffer could not be allocated (`noMemory`).
+  bool parseLargeElement(uint64_t bookId, uint32_t offset, RemoteRec& out, bool& noMemory);
   void logStats() const;
 
   std::unique_ptr<char[]> buf_;

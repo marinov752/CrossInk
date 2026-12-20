@@ -1,5 +1,7 @@
 #include "BfhlMap.h"
 
+#include <algorithm>
+
 #include <cstring>
 
 #include "BfhlText.h"
@@ -8,6 +10,9 @@ namespace bookfusion {
 namespace hl {
 namespace {
 
+// The format in the field. A change of layout needs a new version AND a reader that converts version 1
+// files: firmware that only knows the new version would find every book's map "unsupported" (kept, but not
+// synced). An older firmware meeting a newer file leaves it alone (MapDecode::Unsupported).
 constexpr char kMagic[4] = {'B', 'F', 'H', '1'};
 constexpr uint8_t kVersion = 1;
 constexpr uint8_t kHasNote = 1u << 0;
@@ -204,7 +209,7 @@ bool Map::encode(std::string& out) const {
   return true;
 }
 
-bool Map::decode(const uint8_t* data, const size_t size) {
+MapDecode Map::read(const uint8_t* data, const size_t size) {
   clear();
   In in(data, size);
   char magic[4];
@@ -212,12 +217,14 @@ bool Map::decode(const uint8_t* data, const size_t size) {
   uint16_t reserved = 0;
   uint32_t count = 0;
   uint64_t account = 0;
-  if (!in.bytes(magic, 4) || memcmp(magic, kMagic, 4) != 0 || !in.get(version) || version != kVersion ||
-      !in.get(placer) || !in.get(reserved) || !in.get(count) || count > kMaxRemote + 2 * 256 || !in.get(account) ||
+  if (!in.bytes(magic, 4) || memcmp(magic, kMagic, 3) != 0 || !in.get(version)) return MapDecode::Corrupt;
+  // A map file, but not this layout: written by another firmware version.
+  if (magic[3] != kMagic[3] || version != kVersion) return MapDecode::Unsupported;
+  if (!in.get(placer) || !in.get(reserved) || !in.get(count) || count > kMaxRemote + 2 * 256 || !in.get(account) ||
       !in.get(header.bookId) || !in.get(header.editionFp) || !in.get(header.listGen) || !in.get(header.generation) ||
       !in.get(header.flags) || !in.get(header.suspiciousStreak) || !in.get(header.suspiciousMissing)) {
     clear();
-    return false;
+    return MapDecode::Corrupt;
   }
   header.accountId = static_cast<int64_t>(account);
   header.pushFailures = static_cast<uint8_t>(reserved > UINT8_MAX ? UINT8_MAX : reserved);
@@ -228,9 +235,13 @@ bool Map::decode(const uint8_t* data, const size_t size) {
     if (!in.get(e.localFp) || !in.get(e.remoteId) || !in.get(e.bfStart) || !in.get(e.bfEnd) || !in.get(e.baseNote) ||
         !in.get(e.baseColour) || !in.get(e.localColour) || !in.get(e.remoteUpdatedAt) || !in.get(e.addedAt) ||
         !in.get(e.chapter) || !in.get(e.flags) || !in.get(state) || !in.get(reason) || !in.get(e.missCount) ||
-        !in.get(e.placerVersion) || !in.get(mask) || state > static_cast<uint8_t>(PairState::Alias)) {
+        !in.get(e.placerVersion) || !in.get(mask)) {
       clear();
-      return false;
+      return MapDecode::Corrupt;
+    }
+    if (state > static_cast<uint8_t>(PairState::Alias)) {
+      clear();  // the list of states is append-only: a later firmware wrote this one
+      return MapDecode::Unsupported;
     }
     e.state = static_cast<PairState>(state);
     e.reason = static_cast<Reason>(reason);
@@ -238,12 +249,12 @@ bool Map::decode(const uint8_t* data, const size_t size) {
       EntryText t;
       if ((mask & kHasNote) && !in.getString(t.note, kMaxTextBytes)) {
         clear();
-        return false;
+        return MapDecode::Corrupt;
       }
       if ((mask & kHasPayload) && (!in.getString(t.quote, kMaxTextBytes) || !in.getString(t.prefix, kContextBytes) ||
                                    !in.getString(t.suffix, kContextBytes) || !in.getString(t.title, 255))) {
         clear();
-        return false;
+        return MapDecode::Corrupt;
       }
       texts.push_back(std::move(t));
       e.text = static_cast<int32_t>(texts.size() - 1);
@@ -252,9 +263,58 @@ bool Map::decode(const uint8_t* data, const size_t size) {
   }
   if (!in.atEnd()) {
     clear();
-    return false;
+    return MapDecode::Corrupt;
   }
-  return true;
+  return MapDecode::Ok;
+}
+
+StoredCopy checkStoredCopy(ByteSource& source, const size_t size, const ChecksumFn checksum) {
+  if (size < sizeof(uint32_t)) return StoredCopy::Corrupt;
+  uint8_t buffer[128];
+  uint32_t running = 0;
+  size_t remaining = size - sizeof(uint32_t);
+  while (remaining > 0) {
+    const size_t chunk = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+    if (source.read(buffer, chunk) != chunk) return StoredCopy::Unreadable;
+    running = checksum(buffer, chunk, running);
+    remaining -= chunk;
+  }
+  uint32_t stored = 0;
+  if (source.read(buffer, sizeof(stored)) != sizeof(stored)) return StoredCopy::Unreadable;
+  memcpy(&stored, buffer, sizeof(stored));
+  return stored == running ? StoredCopy::Good : StoredCopy::Corrupt;
+}
+
+MapFile unopenedMapFile(const StoredCopy file, const StoredCopy backup, const StoredCopy temp) {
+  bool corrupt = false;
+  for (const StoredCopy copy : {file, backup, temp}) {
+    if (copy == StoredCopy::Unreadable || copy == StoredCopy::Good) return MapFile::Unavailable;
+    corrupt = corrupt || copy == StoredCopy::Corrupt;
+  }
+  return corrupt ? MapFile::Damaged : MapFile::Unavailable;
+}
+
+MapOpen mapOpenPolicy(const MapFile file, const MapHeader& header, const int64_t accountId, const uint64_t bookId) {
+  switch (file) {
+    case MapFile::Loaded:
+      if (header.bookId != bookId) return MapOpen::SetAside;  // another book's state under this name
+      return header.accountId == accountId ? MapOpen::Use : MapOpen::StartOver;
+    case MapFile::Missing:
+      return MapOpen::StartOver;
+    case MapFile::Damaged:
+      return MapOpen::SetAside;
+    case MapFile::Unavailable:
+    case MapFile::Unsupported:
+      break;
+  }
+  return MapOpen::Refuse;
+}
+
+bool mapStillCurrent(const MapFile before, const uint32_t generationBefore, const int64_t accountBefore,
+                     const MapFile now, const MapHeader& nowHeader) {
+  if (before == MapFile::Missing) return now == MapFile::Missing;
+  if (before != MapFile::Loaded || now != MapFile::Loaded) return false;
+  return nowHeader.generation == generationBefore && nowHeader.accountId == accountBefore;
 }
 
 NoteAccess noteAccess(const Map& map, const MapEntry& entry, const size_t maxEditBytes) {
@@ -264,14 +324,18 @@ NoteAccess noteAccess(const Map& map, const MapEntry& entry, const size_t maxEdi
       entry.state == PairState::Paired || entry.state == PairState::Creating || entry.state == PairState::LocalOnly;
   const std::string& note = map.noteOf(entry);
   access.editable = synced && !entry.has(kFlagNoteReadOnly) && !entry.has(kFlagLocalDeleted) &&
-                    note.find('\n') == std::string::npos && note.size() <= maxEditBytes;
+                    !entry.has(kFlagNoteConflict) && note.find('\n') == std::string::npos &&
+                    note.size() <= maxEditBytes;
   return access;
 }
 
-void editLocalNote(Map& map, MapEntry& entry, const std::string& note) {
+bool editLocalNote(Map& map, MapEntry& entry, const std::string& note) {
+  // A merge that was too long: BookFusion holds the other note. Saving here would send this one over it.
+  if (entry.has(kFlagNoteConflict)) return false;
   map.setNote(entry, note);
-  entry.set(kFlagNoteConflict, false);  // a merge that was too long: the user settled it
+  entry.set(kFlagNoteRejected, false);  // a new text: BookFusion is asked again
   if (entry.state == PairState::LocalOnly) entry.reason = Reason::None;
+  return true;
 }
 
 bool Map::hasPushWork() const {
@@ -292,7 +356,7 @@ bool Map::hasPushWork() const {
         if (e.has(kFlagLocalDeleted)) return true;
         if (e.has(kFlagAwaitList)) break;  // R2: a PATCH BookFusion side-stepped waits for a list
         if (e.baseNote != kUnknown && !e.has(kFlagNoteConflict) && !e.has(kFlagNoteReadOnly) &&
-            localNoteHash(e) != e.baseNote) {
+            !e.has(kFlagNoteRejected) && localNoteHash(e) != e.baseNote) {
           return true;
         }
         if (e.has(kFlagColourSet) && e.baseColour != kUnknown && e.localColour != e.baseColour) return true;
@@ -302,6 +366,78 @@ bool Map::hasPushWork() const {
     }
   }
   return false;
+}
+
+bool decodePending(const uint8_t* data, const size_t size, std::vector<uint64_t>& out) {
+  out.clear();
+  if (!data || size < 2) return false;
+  const size_t count = static_cast<size_t>(data[0]) | (static_cast<size_t>(data[1]) << 8);
+  if (count > kMaxPendingBooks || size != 2 + count * 8) return false;
+  out.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t id = 0;
+    for (size_t b = 0; b < 8; ++b) id |= static_cast<uint64_t>(data[2 + i * 8 + b]) << (8 * b);
+    if (id == 0 || std::find(out.begin(), out.end(), id) != out.end()) {
+      out.clear();
+      return false;
+    }
+    out.push_back(id);
+  }
+  return true;
+}
+
+void encodePending(const std::vector<uint64_t>& ids, std::string& out) {
+  const size_t count = ids.size() < kMaxPendingBooks ? ids.size() : kMaxPendingBooks;
+  out.clear();
+  out.reserve(2 + count * 8);
+  out.push_back(static_cast<char>(count & 0xFF));
+  out.push_back(static_cast<char>((count >> 8) & 0xFF));
+  for (size_t i = 0; i < count; ++i) {
+    for (size_t b = 0; b < 8; ++b) out.push_back(static_cast<char>((ids[i] >> (8 * b)) & 0xFF));
+  }
+}
+
+bool pendingAdd(std::vector<uint64_t>& ids, const uint64_t bookId) {
+  if (bookId == 0 || ids.size() >= kMaxPendingBooks || std::find(ids.begin(), ids.end(), bookId) != ids.end()) {
+    return false;
+  }
+  ids.push_back(bookId);
+  return true;
+}
+
+bool pendingRemove(std::vector<uint64_t>& ids, const uint64_t bookId) {
+  const auto it = std::find(ids.begin(), ids.end(), bookId);
+  if (it == ids.end()) return false;
+  ids.erase(it);
+  return true;
+}
+
+bool pendingToBack(std::vector<uint64_t>& ids, const uint64_t bookId) {
+  if (bookId == 0) return false;
+  const auto it = std::find(ids.begin(), ids.end(), bookId);
+  if (it == ids.end()) return pendingAdd(ids, bookId);
+  if (it + 1 == ids.end()) return false;
+  std::rotate(it, it + 1, ids.end());
+  return true;
+}
+
+bool mapFileBookId(const char* name, uint64_t& bookId) {
+  bookId = 0;
+  if (!name || name[0] != 'b') return false;
+  size_t at = 1;
+  if (name[at] < '1' || name[at] > '9') return false;  // no id 0, no leading zero
+  uint64_t value = 0;
+  size_t digits = 0;
+  for (; name[at] >= '0' && name[at] <= '9'; ++at, ++digits) {
+    const uint64_t digit = static_cast<uint64_t>(name[at] - '0');
+    if (digits >= 20 || value > (UINT64_MAX - digit) / 10) return false;
+    value = value * 10 + digit;
+  }
+  if (name[at] != '.' || name[at + 1] != 'm' || name[at + 2] != 'a' || name[at + 3] != 'p' || name[at + 4] != '\0') {
+    return false;
+  }
+  bookId = value;
+  return true;
 }
 
 void encodeEvidence(const Evidence& evidence, uint8_t out[16]) {

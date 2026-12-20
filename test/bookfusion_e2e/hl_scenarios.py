@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h11).
+"""Stage-2 scenarios (highlights and notes <-> CrossInk clippings), run by e2e.py (ids h01-h19).
 
 Each scenario seeds the SD card in the firmware's own formats (bfhl.py: clipping store v7, highlight map)
 and the mock's highlight store, runs the simulator one or more times (a later phase continues from the SD
@@ -10,6 +10,7 @@ lists a person should look at. Every quote and note is invented fixture text.
 import json
 import os
 import re
+import struct
 
 import bfe2e as b
 import bfhl
@@ -427,7 +428,8 @@ def h04_notes(ctx):
 def h05_deletions(ctx):
     Result, common = ctx["Result"], ctx["common_checks"]
     res = Result("h05", "Deletions: local delete -> DELETE; remote deletion -> clipping removed + recovery line "
-                        "(after a 2nd complete list); 500 / truncated / empty list -> nothing removed")
+                        "(after a 2nd complete list); 500 / truncated / empty list, or one without its exact count "
+                        "header -> nothing removed")
     ch = bfhl.chapter_texts(b.fixture_epub())
     items0 = [remote_item(8101, 2, ch[2], span(ch[2], "Para 2.12: ", 3, 7)),
               remote_item(8102, 2, ch[2], span(ch[2], "Para 2.30: ", 3, 7), note="keep this note"),
@@ -484,6 +486,8 @@ def h05_deletions(ctx):
     # Failed, partial and suspicious lists from that state: nothing may be removed.
     for name, faults, edit in (("500", {"search_status": 500}, drop_gone),
                                ("truncated", {"total_count": 99}, drop_gone),
+                               ("short-count", {"total_count": 1}, drop_gone),
+                               ("no-count", {"no_total_count": True}, drop_gone),
                                ("empty", None, lambda items_: [])):
         vb = b.clone_sd(base_c, "h05d-list-" + name, open_book=True)
         b.wait_pull_rate_limit(vb)
@@ -879,18 +883,505 @@ def h12_note_editor(ctx):
     return res
 
 
-def h13_home_resend_paused_book(ctx):
+# ---- h13 -----------------------------------------------------------------------------------------------
+
+def h13_unreadable_map(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h13", "A highlight map that cannot be read is never replaced by an empty one: a damaged file is "
+                        "kept aside as b<id>.map.bad; one from a later firmware, or one that cannot be opened (a "
+                        "read error), stays untouched and its unsent note is sent once the map is readable again")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    items0 = [remote_item(8301, 2, ch[2], span(ch[2], "Para 2.12: ", 3, 7)),
+              remote_item(8302, 3, ch[3], span(ch[3], "Para 3.10: ", 3, 7), note="note kept on BookFusion")]
+    offline = "typed offline, not sent yet"
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base_a = b.make_sd("h13a-import", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_a, routes(position, items0), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(len(clips(base_a)) == 2, "setup: 2 imports", str(len(clips(base_a))))
+
+    def seed(base):
+        """The map with a note typed on the device that no sync has sent; returns the map file path."""
+        m = bfhl.read_map(base, 101)
+        e = entry_for(m, 8301)
+        e["note"] = offline
+        m["generation"] += 1
+        bfhl.write_map(base, 101, m)  # also removes .bak and .tmp
+        return bfhl.map_path(base, 101)
+
+    def siblings(path):
+        folder = os.path.dirname(path)
+        return sorted(n for n in os.listdir(folder) if n.startswith("b101.map"))
+
+    # B: damaged (the checksum fails and there is no backup).
+    base_b = b.clone_sd(base_a, "h13b-damaged", open_book=True)
+    path = seed(base_b)
+    with open(path, "rb") as f:
+        damaged = bytearray(f.read())
+    damaged[-1] ^= 0xFF
+    with open(path, "wb") as f:
+        f.write(bytes(damaged))
+    b.wait_pull_rate_limit(base_b)
+    items, next_id = carried(base_a)
+    code, log, reqs, _ = b.run_sim(base_b, routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "damaged")
+    aside = path + ".bad"
+    kept = open(aside, "rb").read() if os.path.exists(aside) else None
+    res.ok(kept == bytes(damaged), "damaged: the unreadable file is kept, byte for byte, as b101.map.bad",
+           "files: %s" % siblings(path))
+    res.ok(kept is not None and offline.encode() in kept, "damaged: the kept file still holds the unsent note")
+    res.ok(any("hl:map_set_aside" in l for l in hl_lines(base_b)), "damaged: sync.log says hl:map_set_aside",
+           "; ".join(hl_lines(base_b)))
+    res.ok(not writes(hreqs(base_b)), "damaged: nothing written to BookFusion", str(hsummary(writes(hreqs(base_b)))))
+    res.ok(len(clips(base_b)) == 2 and len(bfhl.remote_items(base_b)) == 2,
+           "damaged: both clippings and both BookFusion highlights are still there",
+           "%d clippings, %d remote" % (len(clips(base_b)), len(bfhl.remote_items(base_b))))
+    m = bfhl.read_map(base_b, 101)
+    res.ok(m is not None and all((entry_for(m, i) or {}).get("state") == "Paired" for i in (8301, 8302)),
+           "damaged: sync goes on with a new map (the imports are paired again by their key)", bfhl.map_summary(m))
+
+    # C: written by a later firmware (valid checksum, format version 2).
+    base_c = b.clone_sd(base_a, "h13c-later-version", open_book=True)
+    path = seed(base_c)
+    with open(path, "rb") as f:
+        payload = bytearray(f.read()[:-4])
+    res.ok(payload[4:8] == b"BFH1" and payload[8] == 1, "setup: the map is format version 1", str(bytes(payload[4:9])))
+    payload[8] = 2
+    bfhl.write_syncfile(path, bytes(payload))
+    with open(path, "rb") as f:
+        later = f.read()
+    b.wait_pull_rate_limit(base_c)
+    items, next_id = carried(base_a)
+    code, log, reqs, _ = b.run_sim(base_c, routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_c, "later version")
+    with open(path, "rb") as f:
+        after = f.read()
+    res.ok(after == later and siblings(path) == ["b101.map"],
+           "later version: the map file is untouched (not rewritten, not renamed, no backup rotation)",
+           "same bytes: %s; files: %s" % (after == later, siblings(path)))
+    res.ok(any("hl:skip:map_unreadable" in l for l in hl_lines(base_c)),
+           "later version: sync.log says hl:skip:map_unreadable", "; ".join(hl_lines(base_c)))
+    res.ok(not writes(hreqs(base_c)), "later version: nothing written to BookFusion",
+           str(hsummary(writes(hreqs(base_c)))))
+    res.ok(len(clips(base_c)) == 2 and len(bfhl.remote_items(base_c)) == 2,
+           "later version: both clippings and both BookFusion highlights are still there",
+           "%d clippings, %d remote" % (len(clips(base_c)), len(bfhl.remote_items(base_c))))
+    res.ok(not bfhl.read_recovery(base_c), "later version: no clipping was removed (no recovery line)")
+
+    # D: the map is readable again (the firmware that knows it is back): the unsent note goes out.
+    base_d = b.clone_sd(base_c, "h13d-readable-again", open_book=True)
+    path = bfhl.map_path(base_d, 101)
+    with open(path, "rb") as f:
+        payload = bytearray(f.read()[:-4])
+    payload[8] = 1
+    bfhl.write_syncfile(path, bytes(payload))
+    b.wait_pull_rate_limit(base_d)
+    items, next_id = carried(base_c)
+    code, log, reqs, _ = b.run_sim(base_d, routes(position, items, next_id=next_id), ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_d, "readable again")
+    patches = [r for r in hreqs(base_d) if r["method"] == "PATCH"]
+    res.ok(len(patches) == 1 and patches[0]["path"] == "/api/user/highlights/8301" and
+           (patches[0]["json"] or {}).get("note") == offline,
+           "readable again: the note typed before is PATCHed to BookFusion (it was never lost)",
+           str(hsummary(patches)))
+    remote = next((i for i in bfhl.remote_items(base_d) if i["id"] == 8301), {})
+    res.ok(remote.get("note") == offline, "readable again: BookFusion has the note", repr(remote.get("note")))
+    no_text_leak(res, base_d, log, [offline, "note kept on BookFusion"])
+
+    # E: the file cannot be opened (a read error, not damage): it stays where it is, under its own name. The
+    # simulator runs as root of its own user namespace, so file modes do not stop it; a link to a file of the
+    # real root does (it is there, and opening it fails). The map itself waits outside the folder meanwhile.
+    base_e = b.clone_sd(base_a, "h13e-read-error", open_book=True)
+    path = seed(base_e)
+    with open(path, "rb") as f:
+        intact = f.read()
+    held = os.path.join(base_e, "held-b101.map")
+    blocker = next((c for c in ("/sys/bus/platform/drivers_probe", "/etc/shadow")
+                    if os.path.exists(c) and os.stat(c).st_uid == 0 and not os.access(c, os.R_OK)), None)
+    res.ok(blocker is not None, "read error: setup, a file that exists and cannot be opened", str(blocker))
+    os.rename(path, held)
+    os.symlink(blocker or "/nonexistent", path)
+    b.wait_pull_rate_limit(base_e)
+    items, next_id = carried(base_a)
+    try:
+        code, log, reqs, _ = b.run_sim(base_e, routes(position, items, next_id=next_id), ["6000:BACK", "12000:QUIT"])
+    finally:
+        untouched = os.path.islink(path) and siblings(path) == ["b101.map"]
+        found = siblings(path)
+        for name in found:
+            if os.path.islink(os.path.join(os.path.dirname(path), name)):
+                os.remove(os.path.join(os.path.dirname(path), name))
+        if untouched:
+            os.rename(held, path)  # the card answers again
+    common(res, log, reqs, code)
+    note_reqs(res, base_e, "read error")
+    res.ok(untouched and open(path, "rb").read() == intact,
+           "read error: the map file is untouched (not renamed to .bad, no new map begun)", "files: %s" % found)
+    res.ok(any("hl:skip:map_unreadable" in l for l in hl_lines(base_e)) and
+           not any("hl:map_set_aside" in l for l in hl_lines(base_e)),
+           "read error: sync.log says hl:skip:map_unreadable and not hl:map_set_aside", "; ".join(hl_lines(base_e)))
+    res.ok(not writes(hreqs(base_e)), "read error: nothing written to BookFusion",
+           str(hsummary(writes(hreqs(base_e)))))
+    res.ok(len(clips(base_e)) == 2 and not bfhl.read_recovery(base_e),
+           "read error: both clippings are still there, none was removed", str(len(clips(base_e))))
+
+    # F: the card answers again: the note typed before the read error goes out.
+    base_f = b.clone_sd(base_e, "h13f-read-again", open_book=True)
+    b.wait_pull_rate_limit(base_f)
+    items, next_id = carried(base_e)
+    code, log, reqs, _ = b.run_sim(base_f, routes(position, items, next_id=next_id), ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_f, "read again")
+    patches = [r for r in hreqs(base_f) if r["method"] == "PATCH"]
+    res.ok(len(patches) == 1 and patches[0]["path"] == "/api/user/highlights/8301" and
+           (patches[0]["json"] or {}).get("note") == offline,
+           "read again: the note typed before the read error is PATCHed to BookFusion", str(hsummary(patches)))
+    no_text_leak(res, base_f, log, [offline, "note kept on BookFusion"])
+    return res
+
+
+# ---- h14 -----------------------------------------------------------------------------------------------
+
+def h14_oversize(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h14", "One BookFusion highlight with a note larger than the list buffer (24 KiB) no longer "
+                        "blocks the book: the others are imported, a new clipping is still created, the large one "
+                        "is remembered as not shown here and left alone on BookFusion")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    small = remote_item(9701, 2, ch[2], span(ch[2], "Para 2.15: ", 3, 7))
+    huge_note = " ".join("filler%04d" % i for i in range(3000))  # ~30 KB, invented
+    huge = remote_item(9702, 3, ch[3], span(ch[3], "Para 3.10: ", 3, 7), note=huge_note)
+    rng = span(ch[4], "Para 4.8: ", 4, 7)
+    clip = bfhl.native_clipping(4, ch[4].fw_text[rng[0]:rng[1]], TS + 30, rng[0], rng[1], "Chapter 4", 200)
+    fp = bfhl.local_fp(clip["timestamp"], 4, clip["text"])
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base = b.make_sd("h14-oversize", open_book=True)
+    bfhl.write_clippings(base, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+    code, log, reqs, _ = b.run_sim(base, routes(position, [small, huge]), ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base, "open + exit")
+    res.ok(len(json.dumps(huge)) > 24 * 1024, "setup: the element is larger than the 24 KiB element buffer",
+           str(len(json.dumps(huge))))
+    m = bfhl.read_map(base, 101)
+    e = entry_for(m, 9702)
+    res.ok(e is not None and e["state"] == "RemoteUnplaced" and e["reason"] == "Oversize",
+           "the large highlight is remembered as RemoteUnplaced/Oversize", bfhl.map_summary(m))
+    keys = [r["key"][-4:] for r in clips(base)]
+    res.ok("9701" in keys and "9702" not in keys and len(keys) == 2,
+           "the other highlight is imported, the large one is not", str(keys))
+    posts = creates(hreqs(base))
+    res.ok(len(posts) == 1 and posts[0]["status"] == 201,
+           "the new clipping is created on BookFusion (the list counts as complete)", str(hsummary(posts)))
+    e = entry_for(m, fp=fp)
+    res.ok(e is not None and e["state"] == "Paired", "its pair is in the map", str(e and e["state"]))
+    remote = {i["id"]: i for i in bfhl.remote_items(base)}
+    res.ok(9702 in remote and remote[9702].get("note") == huge_note and
+           not [r for r in hreqs(base) if r["method"] in ("PATCH", "DELETE")],
+           "the large highlight and its note are untouched on BookFusion (no PATCH, no DELETE)",
+           str(hsummary(writes(hreqs(base)))))
+    res.ok(not any(" partial" in l for l in hl_lines(base)), "no list is logged as partial",
+           "; ".join(l for l in hl_lines(base) if "partial" in l))
+    no_text_leak(res, base, log, [huge_note[:40], clip["text"]])
+    return res
+
+
+# ---- h15 -----------------------------------------------------------------------------------------------
+
+def h15_list_too_large(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h15", "A list over the device's limits (more than 2000 highlights, or a reply over 6 MiB) is "
+                        "logged as list_too_large; only the one search is sent (no paging), nothing is created "
+                        "or deleted")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    rng = span(ch[4], "Para 4.8: ", 4, 7)
+    clip = bfhl.native_clipping(4, ch[4].fw_text[rng[0]:rng[1]], TS + 40, rng[0], rng[1], "Chapter 4", 200)
+    fp = bfhl.local_fp(clip["timestamp"], 4, clip["text"])
+    position = b.remote_position(ctx["early"], T_REMOTE)
+
+    def many(count, note=None):
+        # Highlights without a chapter or offsets: nothing to place (and no say about the edition), so the
+        # run stays short.
+        items = []
+        for i in range(count):
+            item = {"id": 20000 + i, "book_id": 101, "quote_text": "invented quote %d" % i, "quote_prefix": "",
+                    "quote_suffix": "", "color": "#ffff33", "added_at": ADDED, "updated_at": ADDED}
+            if note:
+                item["note"] = note
+            items.append(item)
+        return items
+
+    for name, items in (("count", many(2001)), ("bytes", many(1800, "n" * 3600))):
+        base = b.make_sd("h15-" + name, open_book=True)
+        bfhl.write_clippings(base, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+        code, log, reqs, _ = b.run_sim(base, routes(position, items), ["9000:BACK", "20000:QUIT"], timeout=90)
+        common(res, log, reqs, code)
+        lines = hl_lines(base)
+        for line in lines:
+            res.note("%s sync.log: %s" % (name, line))
+        res.ok(any("list_too_large" in l for l in lines), "%s: sync.log names the outcome list_too_large" % name,
+               "; ".join(lines))
+        searches = [r for r in hreqs(base) if r["path"].startswith("/api/user/highlights/search")]
+        res.ok(bool(searches) and all((r["body"] or "") == '{"book_id":101}' for r in searches),
+               "%s: every search is the plain full-list request (no page parameter)" % name,
+               str(hsummary(searches)[:4]))
+        res.ok(not writes(hreqs(base)), "%s: nothing created, changed or deleted on BookFusion" % name,
+               str(hsummary(writes(hreqs(base)))))
+        res.ok(len(bfhl.remote_items(base)) == len(items), "%s: BookFusion still holds every highlight" % name,
+               str(len(bfhl.remote_items(base))))
+        e = entry_for(bfhl.read_map(base, 101), fp=fp)
+        res.ok(len(clips(base)) == 1 and e is not None and e["state"] == "Creating",
+               "%s: the clipping made here is kept, its create waits in the map" % name,
+               "%d clippings, entry %s" % (len(clips(base)), e and (e["state"], e["flagNames"])))
+    return res
+
+
+# ---- h16 -----------------------------------------------------------------------------------------------
+
+def h16_only_highlight_deleted(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h16", "The book's only highlight is deleted on BookFusion: the empty lists remove nothing, the "
+                        "third one asks ('deleted there, sync now to remove: 1'), a manual sync then removes the "
+                        "clipping with a recovery line")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    item = remote_item(9901, 2, ch[2], span(ch[2], "Para 2.25: ", 3, 7), note="note of the only one")
+    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}  # short power press: BookFusion sync now
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base = b.make_sd("h16a-import", open_book=True, settings=settings)
+    code, log, reqs, _ = b.run_sim(base, routes(position, [item]), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(len(clips(base)) == 1, "setup: the highlight is imported", str(len(clips(base))))
+
+    for n in (1, 2, 3, 4):
+        nxt = b.clone_sd(base, "h16b-empty-list-%d" % n, open_book=True)
+        b.wait_pull_rate_limit(nxt)
+        code, log, reqs, _ = b.run_sim(nxt, routes(position, []), ["6000:BACK", "12000:QUIT"],
+                                       shots=[(2500, "toast")])
+        common(res, log, reqs, code)
+        base = nxt
+        pulls = [l for l in hl_lines(base) if "hl:pull" in l]
+        res.note("list %d sync.log: %s" % (n, pulls[-1] if pulls else "-"))
+        m = bfhl.read_map(base, 101)
+        status = store_doc(base).get("lastStatus", "")
+        res.ok(len(clips(base)) == 1 and not bfhl.read_recovery(base) and not writes(hreqs(base)),
+               "empty list %d (automatic): nothing removed, nothing sent" % n,
+               "%d clippings, streak %s" % (len(clips(base)), m and m.get("suspiciousStreak")))
+        if n == 3:
+            res.ok("sync now to remove: 1" in status and bool(pulls) and " d1 " in pulls[-1],
+                   "the third identical list asks on the status line and counts d1", "%r; %s" % (
+                       status, pulls[-1] if pulls else "-"))
+            res.note("look at: %s/shots/toast.png" % base)
+        elif n < 3:
+            res.ok("sync now to remove" not in status, "list %d does not ask yet" % n, repr(status))
+
+    last = b.clone_sd(base, "h16c-manual", open_book=True)
+    code, log, reqs, _ = b.run_sim(last, routes(position, []), ["3000:POWER", "10000:QUIT"],
+                                   shots=[(4200, "toast")])
+    common(res, log, reqs, code)
+    note_reqs(res, last, "manual")
+    res.ok(len(clips(last)) == 0, "the manual sync removes the clipping", str(len(clips(last))))
+    line = next((x for x in bfhl.read_recovery(last) if x.get("highlight_id") == 9901), None)
+    res.ok(line is not None and line.get("text") == item["quote_text"] and
+           line.get("note") == "note of the only one",
+           "the recovery file has its text and note", json.dumps(bfhl.read_recovery(last), ensure_ascii=False))
+    res.ok(not writes(hreqs(last)), "nothing is sent to BookFusion for it", str(hsummary(writes(hreqs(last)))))
+    no_text_leak(res, last, log, [item["quote_text"], "note of the only one"])
+    return res
+
+
+# ---- h17 -----------------------------------------------------------------------------------------------
+
+def h17_server_busy(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h17", "BookFusion answers 429 with Retry-After to a create: the delivery stops at once (one "
+                        "request, not one per highlight), the next automatic sync inside the wait sends nothing, "
+                        "a manual sync goes out and creates all, and its answer ends the wait")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    clipsin = []
+    for n, (marker, chap) in enumerate((("Para 4.8: ", 4), ("Para 3.16: ", 3), ("Para 2.20: ", 2))):
+        rng = span(ch[chap], marker, 4, 7)
+        clipsin.append(bfhl.native_clipping(chap, ch[chap].fw_text[rng[0]:rng[1]], TS + 50 + n, rng[0], rng[1],
+                                            "Chapter %d" % chap, 200))
+    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}  # short power press: BookFusion sync now
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    busy = b.route("hl_busy", "POST", b.BASE + "/api/user/highlights", status=429, body={"error": "slow down"},
+                   headers=POST_HEADERS)
+    busy["headers"] = {"Retry-After": "600"}
+
+    base_a = b.make_sd("h17a-busy", open_book=True, settings=settings)
+    bfhl.write_clippings(base_a, b.BOOK_PATH, TITLE, AUTHOR, clipsin)
+    r = routes(position)
+    r["routes"].append(busy)
+    code, log, reqs, _ = b.run_sim(base_a, r, ["6000:BACK", "16000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_a, "A")
+    posts = [q for q in hreqs(base_a) if q["method"] == "POST" and q["path"] == "/api/user/highlights"]
+    res.ok(len(posts) == 1 and posts[0]["status"] == 429,
+           "A: the first 429 ends the delivery: one create request for three clippings", str(hsummary(posts)))
+    res.ok(any("hl:server_busy wait=600s" in l for l in hl_lines(base_a)), "A: sync.log has hl:server_busy wait=600s",
+           "; ".join(hl_lines(base_a)[-3:]))
+    res.ok(os.path.exists(os.path.join(base_a, "sd", ".crosspoint", "bookfusion-hl", "busy.bin")),
+           "A: the not-before time is on the SD card (busy.bin)")
+    res.ok(101 in bfhl.read_pending(base_a) and len(clips(base_a)) == 3,
+           "A: the three clippings are kept and the book stays queued", str(bfhl.read_pending(base_a)))
+    after = [q for q in reqs if (q.get("t") or 0) > (posts[0].get("t") or 0)] if posts else []
+    res.ok(not [q for q in after if b.is_highlight_request(q)], "A: no highlight request after the 429",
+           str(hsummary([q for q in after if b.is_highlight_request(q)])))
+
+    # B: a second automatic open and exit a few seconds later, BookFusion healthy again: still inside the wait.
+    base_b = b.clone_sd(base_a, "h17b-automatic-waits", open_book=True)
+    b.wait_pull_rate_limit(base_b)
+    code, log, reqs, _ = b.run_sim(base_b, routes(position), ["6000:BACK", "14000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "B")
+    res.ok(not reqs, "B: the automatic open and exit send nothing at all", "%d requests" % len(reqs))
+    res.ok("skip:server_busy" in synclog(base_b), "B: sync.log has skip:server_busy",
+           "; ".join(synclog(base_b).splitlines()[-4:]))
+    res.ok(101 in bfhl.read_pending(base_b) and len(clips(base_b)) == 3, "B: still queued, nothing lost",
+           str(bfhl.read_pending(base_b)))
+
+    # C: a manual sync does not wait.
+    base_c = b.clone_sd(base_b, "h17c-manual", open_book=True)
+    code, log, reqs, _ = b.run_sim(base_c, routes(position), ["3000:POWER", "12000:QUIT"], shots=[(4500, "toast")])
+    common(res, log, reqs, code)
+    note_reqs(res, base_c, "C")
+    posts = creates(hreqs(base_c))
+    res.ok(len(posts) == 3 and all(q["status"] == 201 for q in posts), "C: the manual sync creates all three",
+           str(hsummary(posts)))
+    res.ok(len(bfhl.remote_items(base_c)) == 3 and 101 not in bfhl.read_pending(base_c),
+           "C: BookFusion holds three highlights, nothing is queued",
+           "%d remote, pending %s" % (len(bfhl.remote_items(base_c)), bfhl.read_pending(base_c)))
+    no_text_leak(res, base_c, log, [c["text"] for c in clipsin])
+    # BookFusion answered that manual sync: the wait is over, although its 600 s are not.
+    res.ok(not os.path.exists(os.path.join(base_c, "sd", ".crosspoint", "bookfusion-hl", "busy.bin")),
+           "C: the answered manual sync ends the wait (busy.bin is gone)")
+    res.ok(any("hl:server_busy_over" in l for l in hl_lines(base_c)), "C: sync.log has hl:server_busy_over",
+           "; ".join(hl_lines(base_c)[-3:]))
+
+    # D: the next automatic open syncs again.
+    base_d = b.clone_sd(base_c, "h17d-automatic-again", open_book=True)
+    b.wait_pull_rate_limit(base_d)
+    before = synclog(base_d).count("skip:server_busy")
+    items, next_id = carried(base_c)
+    code, log, reqs, _ = b.run_sim(base_d, routes(position, items, next_id=next_id), ["6000:BACK", "14000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_d, "D")
+    res.ok(bool(reqs) and synclog(base_d).count("skip:server_busy") == before,
+           "D: the automatic open goes out again (requests sent, no new skip:server_busy)",
+           "%d requests" % len(reqs))
+    return res
+
+
+# ---- h18 -----------------------------------------------------------------------------------------------
+
+def h18_pending_index(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h18", "The list of books with highlight work (pending.bin) is derived data: a damaged list is "
+                        "rebuilt from the highlight maps, and a list longer than 64 books is read whole; either "
+                        "way the queued clipping is sent")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    rng = span(ch[3], "Para 3.16: ", 4, 7)
+    clip = bfhl.native_clipping(3, ch[3].fw_text[rng[0]:rng[1]], TS + 60, rng[0], rng[1], "Chapter 3", 380)
+    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}  # short power press: BookFusion sync now
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    # closeSync = Manual: the clipping is queued at exit and not delivered.
+    base_a = b.make_sd("h18a-queued", open_book=True, store=b.store_json(close_sync=1), settings=settings)
+    bfhl.write_clippings(base_a, b.BOOK_PATH, TITLE, AUTHOR, [clip])
+    code, log, reqs, _ = b.run_sim(base_a, routes(position), ["6000:BACK", "12000:QUIT"])
+    common(res, log, reqs, code)
+    res.ok(bfhl.read_pending(base_a) == [101] and not creates(hreqs(base_a)),
+           "setup: the clipping is queued (pending.bin lists the book), nothing sent yet",
+           "%s; %s" % (bfhl.read_pending(base_a), hsummary(creates(hreqs(base_a)))))
+
+    def pending_file(base):
+        return os.path.join(base, "sd", ".crosspoint", "bookfusion-hl", "pending.bin")
+
+    # B: the list is damaged (bad checksum, no backup). It used to read as "nothing to send".
+    base_b = b.clone_sd(base_a, "h18b-damaged-list", open_book=False)
+    for suffix in (".bak", ".tmp"):
+        if os.path.exists(pending_file(base_b) + suffix):
+            os.remove(pending_file(base_b) + suffix)
+    with open(pending_file(base_b), "wb") as f:
+        f.write(b"\x01\x00garbage-not-a-list\x00\x00\x00\x00")
+    code, log, reqs, _ = b.run_sim(base_b, routes(position), ["3000:POWER", "10000:QUIT"])
+    common(res, log, reqs, code)
+    note_reqs(res, base_b, "damaged list")
+    res.ok(len(creates(hreqs(base_b))) == 1 and creates(hreqs(base_b))[0]["status"] == 201,
+           "damaged list: rebuilt from the map, the clipping is sent (one POST)", str(hsummary(hreqs(base_b))))
+    res.ok(any("hl:pending_rebuilt:unreadable" in l for l in hl_lines(base_b)),
+           "damaged list: sync.log has hl:pending_rebuilt:unreadable", "; ".join(hl_lines(base_b)[-4:]))
+    res.ok(bfhl.read_pending(base_b) == [], "damaged list: nothing is queued afterwards",
+           str(bfhl.read_pending(base_b)))
+
+    # C: 70 books listed, this one last. The old list was limited to 64 and a longer file read as empty.
+    base_c = b.clone_sd(base_a, "h18c-long-list", open_book=False)
+    ids = list(range(5001, 5070)) + [101]
+    bfhl.write_syncfile(pending_file(base_c), struct.pack("<H%dQ" % len(ids), len(ids), *ids))
+    code, log, reqs, _ = b.run_sim(base_c, routes(position), ["3000:POWER", "14000:QUIT"], timeout=90)
+    common(res, log, reqs, code)
+    note_reqs(res, base_c, "70 books")
+    res.ok(len(creates(hreqs(base_c))) == 1 and creates(hreqs(base_c))[0]["status"] == 201,
+           "70 books listed: the last one's clipping is sent (one POST)", str(hsummary(hreqs(base_c))))
+    res.ok(bfhl.read_pending(base_c) == [],
+           "70 books listed: the books without work are dropped, none is left queued",
+           str(bfhl.read_pending(base_c)))
+    no_text_leak(res, base_c, log, [clip["text"]])
+    return res
+
+
+# ---- h19 -----------------------------------------------------------------------------------------------
+
+def h19_reading_first(ctx):
+    Result, common = ctx["Result"], ctx["common_checks"]
+    res = Result("h19", "Page turns go before the highlight reconcile: while pages are turned every 0.7 s the "
+                        "reconcile of a fresh list waits, and it finishes (all highlights imported) once the "
+                        "reader pauses")
+    ch = bfhl.chapter_texts(b.fixture_epub())
+    items = [remote_item(9950 + n, chap, ch[chap], span(ch[chap], "Para %d.%d: " % (chap, para), 3, 7))
+             for n, (chap, para) in enumerate(((2, 12), (2, 30), (3, 10), (3, 20), (4, 8)))]
+    position = b.remote_position(ctx["early"], T_REMOTE)
+    base = b.make_sd("h19-reading-first", open_book=True)
+    # Page turns from 2.0 s to 13.2 s, then a pause; exit at 19 s.
+    turns = ["%d:DOWN" % t for t in range(2000, 13500, 700)]
+    code, log, reqs, _ = b.run_sim(base, routes(position, items), turns + ["19000:BACK", "25000:QUIT"], timeout=90)
+    common(res, log, reqs, code)
+
+    def stamp(pattern):
+        for line in synclog(base).splitlines():
+            if pattern in line and line.split(" ", 1)[0].isdigit():
+                return int(line.split(" ", 1)[0]), line
+        return None, None
+
+    t_list, line_list = stamp(" hl:list")
+    t_pull, line_pull = stamp(" hl:pull")
+    res.note("list: %s" % line_list)
+    res.note("pull: %s" % line_pull)
+    res.ok(len(clips(base)) == 5 and line_pull is not None and " i5 " in line_pull,
+           "all five highlights are imported once the reader pauses", "%d clippings; %s" % (
+               len(clips(base)), line_pull))
+    res.ok(t_list is not None and t_pull is not None and t_pull - t_list >= 5,
+           "the reconcile waited for the page turns to stop (it ended 5 s or more after its list arrived; "
+           "without the wait it ends within a second or two)",
+           "list at %s, pull at %s" % (t_list, t_pull))
+    return res
+
+
+# ---- h20 -----------------------------------------------------------------------------------------------
+
+def h20_home_resend_paused_book(ctx):
     """Home looks for unsent work at most once a minute, also when the only queued work cannot be sent: a
     book whose automatic highlight deliveries are paused after 3 failures stays in pending.bin."""
     Result, common = ctx["Result"], ctx["common_checks"]
-    res = Result("h13", "Home with queued highlight work that an automatic delivery leaves out (3 failed "
+    res = Result("h20", "Home with queued highlight work that an automatic delivery leaves out (3 failed "
                         "deliveries): looked at once, not on every return to Home")
     ch = bfhl.chapter_texts(b.fixture_epub())
     rng = span(ch[3], "Para 3.15: ", 4, 7)
     clip = bfhl.native_clipping(3, ch[3].fw_text[rng[0]:rng[1]], TS + 70, rng[0], rng[1], "Chapter 3", 370)
     position = b.remote_position(ctx["early"], T_REMOTE)
     # A: closeSync=Manual, so the new clipping is queued at exit and nothing is sent.
-    base_a = b.make_sd("h13a-queue", open_book=True, store=b.store_json(close_sync=1))
+    base_a = b.make_sd("h20a-queue", open_book=True, store=b.store_json(close_sync=1))
     bfhl.write_clippings(base_a, b.BOOK_PATH, TITLE, AUTHOR, [clip])
     code, log, reqs, _ = b.run_sim(base_a, routes(position), ["6000:BACK", "14000:QUIT"])
     common(res, log, reqs, code)
@@ -899,7 +1390,7 @@ def h13_home_resend_paused_book(ctx):
 
     # B: closeSync=Automatic again and the book marked as failed 3 times. Boot on Home, then File Transfer
     # (short power press) and Back twice: Home comes to the front three times in about 10 s.
-    base_b = b.clone_sd(base_a, "h13b-home", open_book=False)
+    base_b = b.clone_sd(base_a, "h20b-home", open_book=False)
     crosspoint = os.path.join(base_b, "sd", ".crosspoint")
     store_path = os.path.join(crosspoint, "bookfusion.json")
     with open(store_path) as f:
@@ -936,4 +1427,7 @@ def h13_home_resend_paused_book(ctx):
 
 
 HL_SCENARIOS = [h01_import, h02_create, h03_adopt, h04_notes, h05_deletions, h06_lost_reply, h07_edition,
-                h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor, h13_home_resend_paused_book]
+                h09_close_manual, h10_unplaced, h11_status_settings, h12_note_editor,
+                h13_unreadable_map, h14_oversize, h15_list_too_large, h16_only_highlight_deleted,
+                h17_server_busy, h18_pending_index, h19_reading_first,
+                h20_home_resend_paused_book]

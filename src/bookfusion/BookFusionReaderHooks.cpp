@@ -653,15 +653,24 @@ bool EpubReaderActivity::bookFusionLoop() {
     }
     if (consumed) return true;
   }
-  if (bookfusion::hlsync::reconcileActive()) {
+  // A-H1: reading comes first. A reconcile step (one chapter pass cannot be cut short) starts only when no key
+  // press or page turn is waiting and the page has been up for a moment (hl::reconcileStepAllowed()), and only
+  // if the render lock is free right now: the loop never waits for a page that is being drawn.
+  const bool reconcileNow =
+      bookfusion::hlsync::reconcileActive() &&
+      bookfusion::hl::reconcileStepAllowed(mappedInput.hasPendingActivity() || pendingManualPageTurns.hasPending(),
+                                           static_cast<uint32_t>(millis()), static_cast<uint32_t>(pageShownAtMs));
+  if (reconcileNow) {
     // One chapter pass per loop; the clippings change only when no clipping jump is pending (m11).
     const char* message = nullptr;
     bool manual = false;
     bool changed = false;
     {
-      RenderLock lock(*this);
-      changed = bookfusion::hlsync::stepReconcile(*epub, *book, CLIPPINGS, pendingClippingIndex == UINT16_MAX, message,
-                                                  manual);
+      RenderLock lock(*this, RenderLock::Mode::Try);
+      if (lock.ownsLock()) {
+        changed = bookfusion::hlsync::stepReconcile(*epub, *book, CLIPPINGS, pendingClippingIndex == UINT16_MAX,
+                                                    message, manual);
+      }
     }
     if (message) {
       bookFusionToast(message, false);

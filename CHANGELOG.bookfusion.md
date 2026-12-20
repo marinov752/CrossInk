@@ -164,7 +164,92 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - A sync that does not stop within 5 seconds (stuck while connecting) is cut off once: closing the book, sleeping
   or opening a Wi-Fi screen right after no longer waits another 5 seconds each. When the cut-off sync has ended,
   Wi-Fi is switched off; before, it could stay on until the next restart.
-
+- Notes and highlight state of a book are no longer replaced by an empty file when the book's highlight file
+  (`/.crosspoint/bookfusion-hl/b<book id>.map`) cannot be read. Notes typed on the device that were not sent yet,
+  and deletions not sent yet, exist only in that file. What happens now:
+  - A damaged file is kept on the SD card as `b<book id>.map.bad` (then `.bad1` to `.bad3`) and sync goes on with
+    a new file; highlights and notes on BookFusion are paired again at the next sync. `sync.log` shows
+    `hl:map_set_aside`. When all four names are in use and the file is damaged again, nothing is moved: the
+    highlights and notes of that book stop syncing and its notes are not shown, with no message on screen
+    (`hl:map_set_aside_failed` in `sync.log`), until the `.bad` files of that book are deleted or moved off the
+    card.
+  - A file that could not be read just now (not enough memory, a read error) is left alone and tried again at the
+    next sync. Nothing is sent or changed for that book meanwhile (`hl:skip:map_unreadable` in `sync.log`). This
+    now also holds when the SD card fails while the file is opened or checked: a file counts as damaged only
+    after every copy of it was read to the end and its checksum is wrong. Before, such a read error moved a good
+    file aside as `.bad` and the book started over.
+  - A file written by a newer firmware version (after going back to an older one) is left exactly as it is. The
+    book's highlights and notes wait, and its notes are not shown for editing, until a firmware that can read the
+    file is installed again. Before, every such book would have started over with an empty file.
+- A highlight deleted on the device no longer comes back after one bad reply from BookFusion. If the deletion had
+  not been sent yet and BookFusion answered once with an empty or outdated list, the device forgot the deletion and
+  the next sync brought the highlight back. The deletion now waits; it is only given up after two complete lists in
+  a row do not have the highlight (then it is gone on BookFusion anyway).
+- A note edit that BookFusion refuses is no longer undone. The next sync used to put the old note from BookFusion
+  back over the one typed on the device. The typed note now stays on the device; it is sent again when you change
+  it, and if the note changes on BookFusion as well the two are joined.
+- A long note written in a BookFusion app is no longer overwritten after a clash. When a note was changed on both
+  sides and the two texts do not fit one note, BookFusion keeps its note and the device keeps its own, shown as
+  "Note (edit it on BookFusion)". The device no longer offers to edit it, because that edit replaced the long note
+  on BookFusion. Shorten the note on BookFusion and the next sync joins the two. The note can also be edited on
+  the device again once BookFusion holds the same text as the device, or after the highlight was deleted on
+  BookFusion and created again from the device with its note.
+- A highlight is no longer deleted from BookFusion without a record that you deleted it on the device. A new
+  highlight whose reply from BookFusion was lost, and whose clipping then went missing on the device without such
+  a record (the book file was moved, or the record could not be written), was deleted on BookFusion at the next
+  sync. It now stays on BookFusion and the clipping comes back at the next sync. If the highlight had not reached
+  BookFusion yet, it is sent first. So a clipping you deleted yourself, whose deletion record could not be written
+  (an SD write error, or more than 1024 deletions of one book waiting), comes back on the device and on
+  BookFusion; delete it again.
+- A reply from BookFusion without its highlight count is no longer taken for the whole list. The device decides
+  that a highlight was deleted on BookFusion, and sends new highlights and deletions, only from a complete list.
+  A list counted as complete when the `total-count` header was missing, was not a number, or was smaller than the
+  list. Now the header must be there once, be a plain number and equal the number of highlights read. Otherwise
+  the list is partial: nothing is removed, created or deleted from it, and imports and note changes still apply.
+- One highlight with a very long note or quote on BookFusion no longer stops a book's new highlights and deletions
+  from being sent. A highlight larger than 24 KB made the whole list count as partial, and after three such
+  deliveries the book's automatic sending paused. The device now reads such a highlight's id, position, colour,
+  dates and note fingerprint and treats the list as complete. The highlight itself is not shown on the device
+  (its text is too long to load) and is left unchanged on BookFusion.
+- A highlight list too large for the device is now named in `sync.log` as `list_too_large` instead of looking
+  like a partial list or a lost connection. The limits are 2000 highlights per book and a 6 MB reply. BookFusion
+  sends a book's whole list in one reply and has no second page, so the device does not ask for more: imports and
+  note changes from the part it read still apply, and nothing is created or deleted for that book.
+- Deleting a book's only highlight (or all of them) in a BookFusion app now reaches the device. A list in which
+  every synced highlight of the book is missing looks like a faulty reply, so nothing was removed, however often
+  it came back, and a note typed on such a highlight was never sent. The device still removes nothing on its own.
+  After the third list in a row that says the same, it asks once on the status line ("BookFusion: deleted there,
+  sync now to remove: N"). A manual sync after that removes those clippings, with a copy in the recovery file
+  first, as long as the list still says the same. A highlight with a note typed on the device is not removed: it
+  is created on BookFusion again with that note. A list that differs, or a normal one, starts the count over.
+- Highlighting a passage again after its clipping went missing no longer makes a duplicate. If a synced clipping
+  disappeared from the device without a deletion (for example the book file was moved) and you highlighted the
+  same passage again, the next sync brought the old highlight back as a second clipping and created the new one
+  as a second highlight on BookFusion. The new clipping now takes the place of the old one and keeps its note; a
+  note typed on the new clipping is sent as an edit.
+- A highlight deleted on the device while the book was held as "another copy" is still deleted on BookFusion
+  later. The sync that found the other copy used up the deletion records without acting on them, so once the
+  right book file was back the deleted highlights returned. The records now stay until a sync acts on them.
+- A highlight or note that could not be prepared for sending because memory ran out is no longer sent
+  incomplete. It waits for the next sync.
+- The device backs off when BookFusion is overloaded. When BookFusion answers a highlight request with 429 (too
+  many requests) or 503 (unavailable), the sync stops at that answer instead of sending up to 32 more requests,
+  and what was not sent stays queued. Automatic syncs then wait for the time BookFusion asked for in
+  `Retry-After` (5 minutes if it gave none, never less than 30 seconds or more than 30 minutes); `sync.log` shows
+  `hl:server_busy wait=<seconds>s` and then `skip:server_busy`. "BookFusion: sync now" does not wait. The wait
+  holds back every automatic sync, the reading position included, and shows no message. It ends early when
+  BookFusion answers a "BookFusion: sync now" of highlights normally (`hl:server_busy_over` in `sync.log`).
+- Highlights and notes waiting to be sent are no longer forgotten. The device keeps a list of books with highlight
+  work (`/.crosspoint/bookfusion-hl/pending.bin`). That list dropped the oldest book once 64 were waiting, and a
+  list that could not be read counted as "nothing to send", so those books' changes waited until the book was
+  opened again. Now no book is dropped, a list that cannot be read is rebuilt from the books' highlight files
+  (`hl:pending_rebuilt` in `sync.log`), and a power cut between saving a change and listing the book leaves the
+  book listed.
+- Page turns go before highlight sync. After a sync, the device works through the highlight list on the reader's
+  own loop, one chapter at a time, and a page turn pressed during a chapter had to wait for it. Now that work
+  starts only when no key press or page turn is waiting and the page has been on screen for 1.5 seconds, and
+  never while a page is being drawn. A chapter that has started still runs to its end, so one page turn can
+  still be late; new highlights appear a moment after you stop turning pages.
 - Reading after a BookFusion sync no longer shows "Indexing" every page or two. On the device the largest free
   block of fast memory still comes back split after each Wi-Fi session (about 31 KB instead of 55 KB, until a
   restart; see the `radio#N` lines in `sync.log`), and the background layout of the next pages waited for 32 KB, so

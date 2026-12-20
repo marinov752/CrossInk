@@ -10,16 +10,38 @@ namespace bookfusion {
 namespace hl {
 namespace {
 
-bool appendBody(JsonDocument& doc, BookPush& out, Op& op) {
+// Tests only (setPushJsonAllocatorForTest()): the allocator of the request bodies.
+ArduinoJson::Allocator* bodyAllocator = nullptr;
+
+ArduinoJson::Allocator* jsonAllocator() {
+  return bodyAllocator ? bodyAllocator : ArduinoJson::detail::DefaultAllocator::instance();
+}
+
+enum class Body : uint8_t {
+  Ok,
+  TooLarge,  // over kMaxBodyBytes: this text never fits
+  NoMemory,  // the document or the buffer could not be allocated: nothing wrong with the text, tried again later
+};
+
+// Serializes `doc` as the body of `op`. B-L8: a document that ran out of memory holds only part of its fields
+// and still serializes as valid JSON (a create without its quote, a PATCH without its note), so it is checked
+// first, and the bytes written must be the bytes measured.
+Body appendBody(JsonDocument& doc, BookPush& out, Op& op) {
+  if (doc.overflowed()) return Body::NoMemory;
   const size_t before = out.bodies.size();
   const size_t length = measureJson(doc);
-  if (length == 0 || length > kMaxBodyBytes) return false;
+  if (length == 0) return Body::NoMemory;
+  if (length > kMaxBodyBytes) return Body::TooLarge;
   out.bodies.resize(before + length + 1);
-  serializeJson(doc, &out.bodies[before], length + 1);
+  const size_t written = serializeJson(doc, &out.bodies[before], length + 1);
   out.bodies.resize(before + length);
+  if (written != length) {
+    out.bodies.resize(before);
+    return Body::NoMemory;
+  }
   op.bodyOffset = static_cast<uint32_t>(before);
   op.bodyLength = static_cast<uint32_t>(length);
-  return true;
+  return Body::Ok;
 }
 
 void setColour(JsonDocument& doc, const uint32_t colour) {
@@ -170,7 +192,7 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
       op.quoteHash = d.hash;
       op.quoteCps = d.cps16();
       op.quoteUnique = e.has(kFlagQuoteUnique);
-      JsonDocument doc;
+      JsonDocument doc(jsonAllocator());
       doc["book_id"] = bookId;
       doc["quote_text"] = t->quote;
       doc["chapter_index"] = e.chapter;
@@ -191,11 +213,13 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
         setColour(doc, e.localColour);
         op.sentColour = e.localColour;
       }
-      if (!appendBody(doc, out, op)) {
+      const Body body = appendBody(doc, out, op);
+      if (body == Body::TooLarge) {
         e.state = PairState::LocalOnly;
         e.reason = Reason::Oversize;
         continue;
       }
+      if (body != Body::Ok) continue;  // no memory now: the create stays as it is for the next delivery
       // R4: the note of the first POST that may land (a later one replaces it in applyPush once it went out).
       if (!e.maybeSent()) e.baseNote = op.sentNote;
       e.set(kFlagSending, true);
@@ -212,14 +236,14 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
       continue;
     }
     const bool noteDirty = e.baseNote != kUnknown && !e.has(kFlagNoteConflict) && !e.has(kFlagNoteReadOnly) &&
-                           map.localNoteHash(e) != e.baseNote;
+                           !e.has(kFlagNoteRejected) && map.localNoteHash(e) != e.baseNote;
     const bool colourDirty = e.has(kFlagColourSet) && e.baseColour != kUnknown && e.localColour != e.baseColour &&
                              (e.localColour <= 0xFFFFFF || e.localColour == kColourNone);
     if (!noteDirty && !colourDirty) continue;
     // R2: BookFusion side-stepped this PATCH; the reconcile of the next list decides (merge or pull).
     if (e.has(kFlagAwaitList)) continue;
     op.kind = OpKind::Patch;
-    JsonDocument doc;
+    JsonDocument doc(jsonAllocator());
     if (noteDirty) {
       doc["note"] = map.noteOf(e);
       op.sentNote = map.localNoteHash(e);
@@ -228,11 +252,21 @@ size_t buildPush(Map& map, const uint64_t bookId, BookPush& out, const size_t ma
       setColour(doc, e.localColour);
       op.sentColour = e.localColour;
     }
-    if (!appendBody(doc, out, op)) continue;
+    if (appendBody(doc, out, op) != Body::Ok) continue;
     out.ops.push_back(op);
   }
   return out.ops.size();
 }
+
+uint32_t retryAfterSeconds(const char* header, const size_t length) {
+  const long seconds = parseTotalCount(header, length);  // one plain number, or -1
+  if (seconds < 0) return kBusyDefaultSeconds;
+  if (static_cast<unsigned long>(seconds) < kBusyMinSeconds) return kBusyMinSeconds;
+  if (static_cast<unsigned long>(seconds) > kBusyMaxSeconds) return kBusyMaxSeconds;
+  return static_cast<uint32_t>(seconds);
+}
+
+void setPushJsonAllocatorForTest(void* allocator) { bodyAllocator = static_cast<ArduinoJson::Allocator*>(allocator); }
 
 void scanList(ListParser& parser, ByteSource& source, BookPush& push, const bool httpOk, const long totalCount,
               const ListParser::StopFn stop, void* stopContext) {
@@ -244,8 +278,7 @@ void scanList(ListParser& parser, ByteSource& source, BookPush& push, const bool
   }
   ScanContext ctx{&push};
   push.list = parser.parse(source, push.bookId, &onRemote, &ctx, kMaxRemote, stop, stopContext);
-  push.listComplete =
-      push.list.complete() && (totalCount < 0 || static_cast<unsigned long>(totalCount) <= push.list.kept);
+  push.listComplete = listComplete(push.list, totalCount);
   // One remote id goes to one create at most (strong matches first).
   for (size_t i = 0; i < push.ops.size(); ++i) {
     Op& a = push.ops[i];
@@ -335,6 +368,7 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
         e.set(kFlagFresh, true);
         map.dropPayload(e);
         e.set(kFlagAwaitList, false);
+        e.set(kFlagNoteRejected, false);
         if (op.result == OpResult::Created) {
           e.baseNote = op.sentNote == kUnknown ? 0 : op.sentNote;
           e.baseColour = op.sentColour;  // kUnknown when none was sent: learned from the next list
@@ -369,10 +403,11 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
           e.reason = Reason::Rejected;
           map.dropPayload(e);
         } else if (op.kind == OpKind::Patch) {
-          if (op.sentNote != kUnknown) {
-            e.baseNote = map.localNoteHash(e);
-            e.set(kFlagNoteSent, e.baseNote != 0);  // F2: kept in the recovery file if a pull replaces it
-          }
+          // The note BookFusion refused stays on the device and the base stays what both sides last agreed
+          // on: with the local note as the base, the next list would read the unchanged note on BookFusion
+          // as an edit there and pull it back over this one. The mark keeps the same text from being sent
+          // again (a note edited meanwhile is a new text and goes out).
+          if (op.sentNote != kUnknown && map.localNoteHash(e) == op.sentNote) e.set(kFlagNoteRejected, true);
           if (op.sentColour != kUnknown) e.baseColour = e.localColour;
         } else {
           e.set(kFlagLocalDeleted, false);
@@ -397,8 +432,18 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
         changed = true;
         break;
       case OpResult::Gone:
-        if (op.kind == OpKind::Delete || op.kind == OpKind::AdoptDelete) {
-          map.kill(static_cast<size_t>(index));
+        if (op.kind == OpKind::Delete && !op.present) {
+          // Absent from the list of this job (not a 404 to the DELETE itself): one such list, maybe an
+          // empty or stale reply, does not cancel the deletion, or the next good list would bring the
+          // highlight back. The second complete list without the id settles it. When the reader reads
+          // the list of this job next (`presence` false), that reconcile counts it instead.
+          if (presence) {
+            if (e.missCount < UINT8_MAX) ++e.missCount;
+            if (e.missCount >= 2) map.kill(static_cast<size_t>(index));
+            changed = true;
+          }
+        } else if (op.kind == OpKind::Delete || op.kind == OpKind::AdoptDelete) {
+          map.kill(static_cast<size_t>(index));  // 404 to the DELETE: gone for certain
           changed = true;
         } else if (op.kind == OpKind::Patch) {
           // R2: deleted on BookFusion: the deletion rules of the reconcile (or the edit-wins re-create)
@@ -408,7 +453,10 @@ bool applyPush(Map& map, const BookPush& push, const bool presence) {
         }
         break;
       case OpResult::Dropped:
-        map.kill(static_cast<size_t>(index));
+        // Nothing to adopt in this list. The create may still have landed (a stale or empty reply): the
+        // deletion waits for a second list before it is given up (the reconcile does not count these).
+        if (e.missCount < UINT8_MAX) ++e.missCount;
+        if (e.missCount >= 2) map.kill(static_cast<size_t>(index));
         changed = true;
         break;
       case OpResult::SkippedEdited:

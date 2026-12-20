@@ -155,6 +155,271 @@ int skipValue(Scan& scan, int c, char* sink, size_t cap, size_t& length, bool& o
   return -1;
 }
 
+// ---- an element larger than the element buffer, read as a stream -----------------------------------------
+
+void appendUtf8(const uint32_t cp, char* out, const size_t cap, size_t& stored, size_t& total) {
+  char bytes[4];
+  size_t n = 0;
+  if (cp < 0x80) {
+    bytes[n++] = static_cast<char>(cp);
+  } else if (cp < 0x800) {
+    bytes[n++] = static_cast<char>(0xC0 | (cp >> 6));
+    bytes[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+  } else if (cp < 0x10000) {
+    bytes[n++] = static_cast<char>(0xE0 | (cp >> 12));
+    bytes[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+    bytes[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+  } else {
+    bytes[n++] = static_cast<char>(0xF0 | (cp >> 18));
+    bytes[n++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+    bytes[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+    bytes[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+  }
+  for (size_t i = 0; i < n; ++i) {
+    if (out && stored < cap) out[stored++] = bytes[i];
+  }
+  total += n;
+}
+
+// The rest of a JSON string whose opening quote was read, decoded (escapes, \uXXXX with surrogate pairs) as
+// ArduinoJson decodes it. The first `cap` bytes go to `out` (may be null); `total` counts all of them. False
+// at the end of the stream or on an escape that is not JSON.
+bool readJsonString(Scan& scan, char* out, const size_t cap, size_t& stored, size_t& total) {
+  stored = 0;
+  total = 0;
+  uint32_t high = 0;  // a high surrogate waiting for its low half
+  while (true) {
+    int c = scan.next();
+    if (c < 0) return false;
+    if (c == '"') return true;
+    if (c != '\\') {
+      high = 0;
+      if (out && stored < cap) out[stored++] = static_cast<char>(c);
+      ++total;
+      continue;
+    }
+    c = scan.next();
+    uint32_t cp = 0;
+    switch (c) {
+      case '"':
+      case '\\':
+      case '/':
+        cp = static_cast<uint32_t>(c);
+        break;
+      case 'b':
+        cp = '\b';
+        break;
+      case 'f':
+        cp = '\f';
+        break;
+      case 'n':
+        cp = '\n';
+        break;
+      case 'r':
+        cp = '\r';
+        break;
+      case 't':
+        cp = '\t';
+        break;
+      case 'u': {
+        for (int i = 0; i < 4; ++i) {
+          const int h = scan.next();
+          uint32_t digit = 0;
+          if (h >= '0' && h <= '9') {
+            digit = static_cast<uint32_t>(h - '0');
+          } else if (h >= 'a' && h <= 'f') {
+            digit = static_cast<uint32_t>(h - 'a' + 10);
+          } else if (h >= 'A' && h <= 'F') {
+            digit = static_cast<uint32_t>(h - 'A' + 10);
+          } else {
+            return false;
+          }
+          cp = (cp << 4) | digit;
+        }
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+          high = cp;
+          continue;
+        }
+        if (cp >= 0xDC00 && cp <= 0xDFFF && high != 0) cp = 0x10000 + ((high - 0xD800) << 10) + (cp - 0xDC00);
+        break;
+      }
+      default:
+        return false;
+    }
+    high = 0;
+    appendUtf8(cp, out, cap, stored, total);
+  }
+}
+
+// Skips the rest of an object or array whose opening bracket was read. False at the end of the stream.
+bool skipNested(Scan& scan) {
+  int depth = 1;
+  bool inString = false;
+  bool escape = false;
+  while (depth > 0) {
+    const int c = scan.next();
+    if (c < 0) return false;
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (c == '\\') {
+        escape = true;
+      } else if (c == '"') {
+        inString = false;
+      }
+    } else if (c == '"') {
+      inString = true;
+    } else if (c == '{' || c == '[') {
+      ++depth;
+    } else if (c == '}' || c == ']') {
+      --depth;
+    }
+  }
+  return true;
+}
+
+struct LargeNumber {
+  bool set = false;
+  uint64_t value = 0;
+};
+
+// What is kept of an element that does not fit the element buffer.
+struct LargeFields {
+  LargeNumber id, book, chapter, start, end;
+  bool pdf = false;
+  bool noteSet = false;
+  size_t noteStored = 0;
+  size_t noteTotal = 0;
+  char colour[24] = {};
+  size_t colourLen = 0;
+  bool colourSet = false;
+  char updated[40] = {};
+  size_t updatedLen = 0;
+  char added[40] = {};
+  size_t addedLen = 0;
+};
+
+// Reads the members of one JSON object from its '{' to its '}', keeping the fields of LargeFields and the first
+// `noteCap` bytes of the note in `note`. True when the object was read to its end.
+bool scanLargeObject(Scan& scan, LargeFields& f, char* note, const size_t noteCap) {
+  if (scan.nextNonSpace() != '{') return false;
+  int c = scan.nextNonSpace();
+  if (c == '}') return true;
+  while (true) {
+    if (c != '"') return false;
+    char key[20];
+    size_t stored = 0;
+    size_t total = 0;
+    if (!readJsonString(scan, key, sizeof(key) - 1, stored, total)) return false;
+    key[total > stored ? 0 : stored] = '\0';  // a longer name is none of ours
+    if (scan.nextNonSpace() != ':') return false;
+    c = scan.nextNonSpace();
+    const bool startX = strcmp(key, "start_x") == 0;
+    int after = -1;
+    if (c == '"') {
+      if (strcmp(key, "note") == 0) {
+        if (!readJsonString(scan, note, noteCap, f.noteStored, f.noteTotal)) return false;
+        f.noteSet = true;
+      } else if (strcmp(key, "color") == 0) {
+        if (!readJsonString(scan, f.colour, sizeof(f.colour), f.colourLen, total)) return false;
+        f.colourSet = true;
+        if (total > f.colourLen) f.colourLen = sizeof(f.colour);  // too long for #rrggbb: a custom value
+      } else if (strcmp(key, "updated_at") == 0) {
+        if (!readJsonString(scan, f.updated, sizeof(f.updated), f.updatedLen, total)) return false;
+        if (total > f.updatedLen) f.updatedLen = 0;
+      } else if (strcmp(key, "added_at") == 0) {
+        if (!readJsonString(scan, f.added, sizeof(f.added), f.addedLen, total)) return false;
+        if (total > f.addedLen) f.addedLen = 0;
+      } else {
+        if (!readJsonString(scan, nullptr, 0, stored, total)) return false;
+        if (startX) f.pdf = true;
+      }
+      after = scan.nextNonSpace();
+    } else if (c == '{' || c == '[') {
+      if (!skipNested(scan)) return false;
+      if (startX) f.pdf = true;
+      after = scan.nextNonSpace();
+    } else {
+      // A number, true, false or null.
+      char literal[24];
+      size_t n = 0;
+      bool tooLong = false;
+      while (c >= 0 && c != ',' && c != '}' && c != ' ' && c != '\n' && c != '\r' && c != '\t') {
+        if (n < sizeof(literal) - 1) {
+          literal[n++] = static_cast<char>(c);
+        } else {
+          tooLong = true;
+        }
+        c = scan.next();
+      }
+      if (c < 0 || n == 0) return false;
+      literal[n] = '\0';
+      after = (c == ',' || c == '}') ? c : scan.nextNonSpace();
+      const bool null = strcmp(literal, "null") == 0;
+      if (startX && !null) f.pdf = true;
+      LargeNumber* number = nullptr;
+      if (strcmp(key, "id") == 0) {
+        number = &f.id;
+      } else if (strcmp(key, "book_id") == 0) {
+        number = &f.book;
+      } else if (strcmp(key, "chapter_index") == 0) {
+        number = &f.chapter;
+      } else if (strcmp(key, "start_offset") == 0) {
+        number = &f.start;
+      } else if (strcmp(key, "end_offset") == 0) {
+        number = &f.end;
+      }
+      if (number) {
+        // Plain decimal digits only (as readU32() accepts a non-negative integer).
+        uint64_t value = 0;
+        bool ok = !tooLong && n <= 19;
+        for (size_t i = 0; ok && i < n; ++i) {
+          ok = literal[i] >= '0' && literal[i] <= '9';
+          if (ok) value = value * 10 + static_cast<uint64_t>(literal[i] - '0');
+        }
+        number->set = ok;
+        number->value = ok ? value : 0;
+      }
+    }
+    if (after == '}') return true;
+    if (after != ',') return false;
+    c = scan.nextNonSpace();
+  }
+}
+
+// The record of a large element: the same fields as extract(), without the quote and its context.
+bool recordFromLarge(const LargeFields& f, const char* note, const uint64_t bookId, const uint32_t offset,
+                     RemoteRec& out) {
+  out = RemoteRec{};
+  out.fileOffset = offset;
+  out.flags |= kRemoteOversize;
+  if (!f.id.set || f.id.value == 0 || f.id.value > UINT32_MAX) return false;
+  if (!f.book.set || f.book.value != bookId) return false;
+  out.id = static_cast<uint32_t>(f.id.value);
+  if (f.chapter.set && f.chapter.value <= UINT16_MAX) {
+    out.chapter = static_cast<uint16_t>(f.chapter.value);
+    out.flags |= kRemoteHasChapter;
+    if (f.start.set && f.end.set && f.start.value <= UINT32_MAX && f.end.value <= UINT32_MAX) {
+      out.start = static_cast<uint32_t>(f.start.value);
+      out.end = static_cast<uint32_t>(f.end.value);
+      out.flags |= kRemoteHasOffsets;
+    }
+  }
+  if (f.pdf) out.flags |= kRemotePdf;
+  if (f.noteSet) {
+    if (f.noteTotal > kMaxTextBytes) {
+      out.flags |= kRemoteNoteLong;
+      out.noteHash = noteHash(note, utf8Prefix(note, f.noteStored, kMaxTextBytes));
+    } else {
+      out.noteHash = noteHash(note, f.noteStored);
+    }
+  }
+  out.colour = f.colourSet ? parseColour(f.colour, f.colourLen) : kColourNone;
+  if (f.updatedLen) parseIsoUtc(f.updated, f.updatedLen, out.updatedAt);
+  if (f.addedLen) parseIsoUtc(f.added, f.addedLen, out.addedAt);
+  return true;
+}
+
 void fillFilter(JsonDocument& filter) {
   filter["id"] = true;
   filter["book_id"] = true;
@@ -260,6 +525,9 @@ struct ListParser::State {
   JsonDocument doc{&arena};
   Scan scan;
   ByteSource* source = nullptr;
+  // The start of a note that does not fit the element buffer (allocated with the first such element).
+  static constexpr size_t kLargeNoteBytes = kMaxTextBytes + 8;
+  std::unique_ptr<char[]> largeNote;
 
   // Parses `length` bytes of `text` into `doc` with `with` as filter. The caller reads `doc`, then calls
   // release() before the next parse.
@@ -284,6 +552,21 @@ bool MemorySource::seek(const uint32_t offset) {
   if (offset > size_) return false;
   pos_ = offset;
   return true;
+}
+
+long parseTotalCount(const char* text, const size_t length) {
+  if (!text) return -1;
+  size_t at = 0;
+  size_t end = length;
+  while (at < end && (text[at] == ' ' || text[at] == '\t')) ++at;
+  while (end > at && (text[end - 1] == ' ' || text[end - 1] == '\t')) --end;
+  if (at == end || end - at > 9) return -1;
+  long value = 0;
+  for (; at < end; ++at) {
+    if (text[at] < '0' || text[at] > '9') return -1;
+    value = value * 10 + (text[at] - '0');
+  }
+  return value;
 }
 
 ListParser::ListParser() = default;
@@ -326,6 +609,22 @@ bool ListParser::parseElement(const size_t length, const uint64_t bookId, const 
   return ok;
 }
 
+bool ListParser::parseLargeElement(const uint64_t bookId, const uint32_t offset, RemoteRec& out, bool& noMemory) {
+  State& st = *state_;
+  noMemory = false;
+  if (!st.largeNote) st.largeNote = makeUniqueNoThrow<char[]>(State::kLargeNoteBytes);
+  if (!st.largeNote) {
+    noMemory = true;
+    return false;
+  }
+  if (!st.source || !st.source->seek(offset)) return false;
+  Scan scan;
+  scan.reset(st.source, buf_.get() + cap_, offset);
+  LargeFields fields;
+  return scanLargeObject(scan, fields, st.largeNote.get(), State::kLargeNoteBytes) &&
+         recordFromLarge(fields, st.largeNote.get(), bookId, offset, out);
+}
+
 bool ListParser::start(ByteSource& source, const uint64_t bookId, const size_t maxKept) {
   stats_ = ListStats{};
   next_ = -1;
@@ -365,7 +664,29 @@ bool ListParser::parseNext(const RecordFn fn, void* context) {
   if (!object) {
     ++stats_.bad;
   } else if (overflow) {
-    ++stats_.oversize;
+    // B-M7: read once more as a stream for its id, offsets, times and note hash. The scan then goes back to
+    // where the bracket scan left it (after the element and its delimiter), whatever the second read did.
+    const uint32_t resume = st.scan.offset();
+    bool noMemory = false;
+    const bool kept = parseLargeElement(bookId_, start, rec, noMemory);
+    const bool back = st.source && st.source->seek(resume);
+    st.scan.reset(st.source, buf_.get() + cap_, resume);
+    if (!back) {
+      // The list cannot be read on from here: it stays open (not complete).
+      ++stats_.oversize;
+      next_ = -1;
+      return false;
+    }
+    if (kept) {
+      if (rec.has(kRemotePdf)) ++stats_.pdf;
+      ++stats_.large;
+      ++stats_.kept;
+      if (fn) fn(context, rec);
+    } else if (noMemory) {
+      ++stats_.oversize;
+    } else {
+      ++stats_.bad;
+    }
   } else if (!parseElement(length, bookId_, start, rec)) {
     ++stats_.bad;
   } else {
@@ -409,9 +730,10 @@ ListStats ListParser::parse(ByteSource& source, const uint64_t bookId, const Rec
 }
 
 void ListParser::logStats() const {
-  if (stats_.oversize || stats_.bad || stats_.truncated || stats_.stopped) {
-    LOG_INF("BFH", "List: %u elements, %u kept, %u bad, %u oversize%s%s", static_cast<unsigned>(stats_.elements),
-            static_cast<unsigned>(stats_.kept), static_cast<unsigned>(stats_.bad),
+  if (stats_.oversize || stats_.large || stats_.bad || stats_.truncated || stats_.stopped) {
+    LOG_INF("BFH", "List: %u elements, %u kept (%u large), %u bad, %u oversize%s%s",
+            static_cast<unsigned>(stats_.elements), static_cast<unsigned>(stats_.kept),
+            static_cast<unsigned>(stats_.large), static_cast<unsigned>(stats_.bad),
             static_cast<unsigned>(stats_.oversize), stats_.truncated ? ", truncated" : "",
             stats_.stopped ? ", stopped" : "");
   }

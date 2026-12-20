@@ -96,6 +96,7 @@ add_executable(BookFusionHighlightsTest
   BfhlMapperTest.cpp
   BfhlListTest.cpp
   BfhlSyncTest.cpp
+  BfhlMapFileTest.cpp
 )
 target_compile_options(BookFusionHighlightsTest PRIVATE ${BFHL_WARNINGS} -Werror ${BFHL_SANITIZE})
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

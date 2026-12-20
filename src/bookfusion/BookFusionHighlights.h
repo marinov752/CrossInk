@@ -12,6 +12,9 @@
 //
 // State (not wiped on sign-out, M9): /.crosspoint/bookfusion-hl/b<bookId>.map (atomic, SyncFiles),
 // b<bookId>.rm (deletion evidence), b<bookId>.lst (search reply), pending.bin (books with push work).
+// A map that cannot be read is never replaced by an empty one: a damaged file is kept aside as
+// b<bookId>.map.bad (.bad1 ...), one written by a later firmware stays in place and the book's highlights
+// wait.
 
 #include "BookFusionConfig.h"
 
@@ -64,7 +67,9 @@ struct NetBook {
   hl::BookPush work;
   int searchStatus = 0;    // last search: HTTP status, -1 transport, net::kLowMemory, net::kNotSent
   bool listSaved = false;  // the list file holds a 2xx reply fetched after the ops
-  long totalCount = -1;    // total-count header of that reply (-1 when absent)
+  long totalCount = -1;    // total-count header of that reply (-1 when absent or not one plain number)
+  // The search reply was larger than kMaxListBytes (its content-length said so) and was not kept.
+  bool listTooLarge = false;
 };
 
 struct NetWork {
@@ -73,6 +78,9 @@ struct NetWork {
   NetBook books[kMaxNetBooks];
   bool unauthorized = false;
   bool lowMemory = false;
+  // B-M4: BookFusion answered 429 or 503: seconds automatic syncs should wait (0: it did not). The job stops
+  // at that answer; what was not sent stays queued.
+  uint32_t busySeconds = 0;
 };
 
 // ---- worker --------------------------------------------------------------------------------------
@@ -114,6 +122,11 @@ void endSession();
 // chapter passes. True when push work is pending.
 bool refreshOutbox(const Epub& epub, OpenBook& book, ClippingStore& store, uint32_t budgetMs);
 bool hasPending();
+
+// B-M4: BookFusion said "not now" (429 / 503) a short while ago: automatic syncs wait (SyncService::
+// automaticGate()). A manual sync does not. The time is kept in /.crosspoint/bookfusion-hl/busy.bin so it
+// holds across a sleep; without a clock it holds until the device sleeps.
+bool serverBusy();
 
 // Deletion evidence (ClippingStore hooks, m2). 0 when the book has no highlight map.
 uint64_t evidenceFor(const ClippingStore& store, const Clipping& clipping);

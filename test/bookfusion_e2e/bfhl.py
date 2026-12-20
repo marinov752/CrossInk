@@ -27,7 +27,7 @@ REASONS = ["None", "BadOffsets", "NotFound", "Ambiguous", "NoChapter", "Oversize
            "TableSelection", "Rejected", "NoText", "ForeignImport"]
 FLAGS = ["Imported", "NoteReadOnly", "QuoteTruncated", "NoteConflict", "LocalDeleted", "Attempted", "Fresh",
          "QuoteUnique", "RemovalDeferred", "ColourSet", "Sending",
-         "AwaitList", "NoteSent"]
+         "AwaitList", "NoteSent", "NoteRejected"]
 MAP_EDITION_REFUSED = 1
 MAP_EDITION_CHECKED = 2
 UNKNOWN = 0xFFFFFFFF

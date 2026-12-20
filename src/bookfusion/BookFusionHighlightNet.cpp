@@ -35,6 +35,17 @@ constexpr char kHighlightsPath[] = "/api/user/highlights";
 
 bool ok2xx(const int status) { return status >= 200 && status < 300; }
 
+// B-M4: a 429 or 503 answer: how long BookFusion asks to be left alone (its Retry-After header, when the
+// answer came over the job's session; a default otherwise).
+void noteBusy(NetWork& work, const int status, const freeink::SecureHttpClient* session) {
+  if (!hl::serverBusyStatus(status)) return;
+  const std::string* header = session ? session->getUniqueHeader("retry-after") : nullptr;
+  const uint32_t seconds = hl::retryAfterSeconds(header ? header->data() : nullptr, header ? header->size() : 0);
+  work.busySeconds = std::max(work.busySeconds, seconds);
+  LOG_INF(TAG, "BookFusion answered %d: highlight work stops, automatic syncs wait %u s", status,
+          static_cast<unsigned>(seconds));
+}
+
 uint32_t timeoutFor(const uint32_t deadlineMs, const uint32_t fallback) {
   if (deadlineMs == 0) return fallback;
   const int32_t left = static_cast<int32_t>(deadlineMs - millis());
@@ -61,6 +72,7 @@ bool stopRequested(void* context) {
 int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::string& token, const net::AbortFn& stop,
                  const uint32_t deadlineMs) {
   book.totalCount = -1;
+  book.listTooLarge = false;
   if (stop && stop()) return net::kNotSent;
   const uint32_t timeoutMs = timeoutFor(deadlineMs, kSearchTimeoutMs);
   if (timeoutMs == 0) return net::kNotSent;
@@ -82,7 +94,15 @@ int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::s
   for (auto& header : headers) std::fill(header.second.begin(), header.second.end(), '\0');
   if (ok2xx(status) && session) {
     const std::string* total = session->getUniqueHeader("total-count");
-    if (total && !total->empty()) book.totalCount = std::strtol(total->c_str(), nullptr, 10);
+    // Null when the header is absent or sent twice; anything but one plain number is "unknown" (-1), and an
+    // unknown count never makes a list complete (hl::listComplete()).
+    if (total) book.totalCount = hl::parseTotalCount(total->data(), total->size());
+  }
+  if (status == -1 && session) {
+    // The download stops at kMaxListBytes and reports a transport failure; the reply's own length tells this
+    // apart from a lost connection. There is no second page to ask for: the outcome is logged as such.
+    const std::string* length = session->getUniqueHeader("content-length");
+    book.listTooLarge = length && hl::replyTooLarge(length->data(), length->size(), kMaxListBytes);
   }
   // After a stop the main task may own SD (sleep, a cancel that timed out): it removes the file itself.
   if (!ok2xx(status) && !(stop && stop())) Storage.remove(path.c_str());
@@ -120,6 +140,12 @@ bool runOp(NetWork& work, NetBook& book, hl::Op& op, const hl::Send send, freein
     op.result = hl::OpResult::Failed;
     return false;
   }
+  if (hl::serverBusyStatus(status)) {
+    // B-M4: overloaded: not one more request of this job (the rest stays queued for a later sync).
+    noteBusy(work, status, session);
+    op.result = hl::OpResult::Failed;
+    return false;
+  }
   if (status < 0 || status >= 500 || status == 429 || status == 408) {
     op.result = hl::OpResult::Failed;
     return status >= 0;  // a transport failure ends this book's run
@@ -149,6 +175,7 @@ void runPush(NetWork& work, NetBook& book, freeink::SecureHttpClient* session, c
   book.searchStatus = searchToFile(book, session, token, stop, deadlineMs);
   if (book.searchStatus == 401) work.unauthorized = true;
   if (book.searchStatus == net::kLowMemory) work.lowMemory = true;
+  noteBusy(work, book.searchStatus, session);
   if (!ok2xx(book.searchStatus)) return;  // no ops without a list (creates need adoption, deletes evidence)
   hl::ListParser parser;
   if (!parser.begin()) {
@@ -182,7 +209,7 @@ void runNet(NetWork& work, freeink::SecureHttpClient* session, const std::string
             const uint32_t deadlineMs) {
   for (uint8_t i = 0; i < work.count && i < kMaxNetBooks; ++i) {
     NetBook& book = work.books[i];
-    if (work.unauthorized || work.lowMemory || (stop && stop())) break;
+    if (work.unauthorized || work.lowMemory || work.busySeconds != 0 || (stop && stop())) break;
     // CONC-7: highlight work needs a search, a scan and its requests: not started this close to a deadline
     // (the sleep delivery), so its writes never race the end of the job.
     if (tooLate(deadlineMs, kMinHighlightMs)) {
@@ -190,11 +217,12 @@ void runNet(NetWork& work, freeink::SecureHttpClient* session, const std::string
       break;
     }
     if (book.push) runPush(work, book, session, token, stop, deadlineMs);
-    if (book.keepList && !book.listSaved && !work.unauthorized && !work.lowMemory) {
+    if (book.keepList && !book.listSaved && !work.unauthorized && !work.lowMemory && work.busySeconds == 0) {
       // The reconcile needs BookFusion as it is after the ops: search again when something was sent.
       book.searchStatus = searchToFile(book, session, token, stop, deadlineMs);
       if (book.searchStatus == 401) work.unauthorized = true;
       if (book.searchStatus == net::kLowMemory) work.lowMemory = true;
+      noteBusy(work, book.searchStatus, session);
       book.listSaved = ok2xx(book.searchStatus);
     }
     if (!book.keepList && !(stop && stop())) Storage.remove(io::statePath(book.bookId, "lst").c_str());

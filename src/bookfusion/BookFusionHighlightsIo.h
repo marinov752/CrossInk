@@ -26,6 +26,7 @@ inline std::string statePath(const uint64_t bookId, const char* extension) {
 }
 
 inline std::string pendingPath() { return std::string(kDir) + "/pending.bin"; }
+inline std::string busyPath() { return std::string(kDir) + "/busy.bin"; }
 
 class FileSource final : public hl::ByteSource {
  public:
@@ -41,6 +42,7 @@ class FileSource final : public hl::ByteSource {
     return got > 0 ? static_cast<size_t>(got) : 0;
   }
   bool seek(const uint32_t offset) override { return file_ && file_.seek(offset); }
+  size_t size() { return file_ ? file_.fileSize() : 0; }
 
  private:
   HalFile file_;

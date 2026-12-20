@@ -58,6 +58,7 @@ bool Reconciler::begin(Map& map, std::vector<LocalRec>& locals, std::vector<Remo
   workPos_ = 0;
   workBuilt_ = false;
   editionChanged_ = false;
+  evidenceApplied_ = false;
   phase_ = Phase::Done;
 
   constexpr uint8_t kVerdicts = kMapFlagEditionRefused | kMapFlagEditionChecked;
@@ -465,6 +466,12 @@ void Reconciler::buildWork(const ChapterMap& chapters) {
     if (!p.tried || remoteDone_[r]) continue;
     const RemoteRec& remote = remotes[r];
     const int spine = remote.has(kRemoteHasChapter) ? chapters.spineForChapter(remote.chapter) : -1;
+    if (remote.has(kRemoteOversize)) {
+      // B-M7: its quote was not read (larger than the list buffer): nothing to place or import, so no
+      // chapter pass, and no say about the edition. It is kept as a highlight this book cannot show.
+      p.reason = Reason::Oversize;
+      continue;
+    }
     if (spine < 0) {
       p.reason = Reason::NoChapter;
       if (remote.has(kRemoteHasOffsets)) ++stats.failed;
@@ -560,6 +567,7 @@ void Reconciler::mergeNotes(MapEntry& entry, const RemoteRec& remote, TextSource
   if (merged.size() <= kMaxTextBytes && !rt.noteCut) {
     map_->setNote(entry, merged);
     entry.set(kFlagNoteConflict, false);
+    entry.set(kFlagNoteRejected, false);  // a new text: sent
     ++stats.merged;
   } else {
     recoveries.push_back(RecoveryNote{remote.id, rt.note});
@@ -576,6 +584,7 @@ void Reconciler::pairEntry(MapEntry& entry, const RemoteRec& remote, TextSource&
     if (local == remote.noteHash) {
       entry.baseNote = local;
       entry.set(kFlagNoteSent, false);
+      entry.set(kFlagNoteConflict, false);  // both sides hold the same note: nothing is left to settle
     } else if (local == 0) {
       pull = true;
     } else if (remote.noteHash == 0) {
@@ -593,6 +602,7 @@ void Reconciler::pairEntry(MapEntry& entry, const RemoteRec& remote, TextSource&
       if (local == remote.noteHash) {
         entry.baseNote = local;
         entry.set(kFlagNoteSent, false);
+        entry.set(kFlagNoteConflict, false);  // both sides hold the same note: nothing is left to settle
       } else {
         mergeNotes(entry, remote, texts, false);
       }
@@ -616,6 +626,8 @@ void Reconciler::pairEntry(MapEntry& entry, const RemoteRec& remote, TextSource&
       ++stats.notesPulled;
     }
   }
+  // A refused note that is the agreed one again (edited back, or the same on BookFusion) is settled.
+  if (entry.baseNote != kUnknown && map_->localNoteHash(entry) == entry.baseNote) entry.set(kFlagNoteRejected, false);
   // Colours: 3-way; a conflict goes to the remote side (cosmetic).
   const bool localColourEdit =
       entry.has(kFlagColourSet) && entry.baseColour != kUnknown && entry.localColour != entry.baseColour;
@@ -739,6 +751,9 @@ void Reconciler::adopt(TextSource& texts) {
   // has it, it is claimed (never imported back) and deleted by the next push. S2: "it" is our own POST
   // only: same anchors, the added_at it sent (BookFusion keeps it to the second) and the note it sent,
   // unedited. A highlight made elsewhere on the same passage stays (it is imported like any other).
+  // Only a deletion record (or the mark an earlier record left) makes it a deletion: a clipping that is
+  // just missing (the book file moved, the record not written) is paired as it is, and decide() restores
+  // it like any pair whose clipping vanished.
   if (options_.haveList) {
     const size_t entryCount = map.entries.size();
     for (size_t i = 0; i < entryCount; ++i) {
@@ -757,15 +772,17 @@ void Reconciler::adopt(TextSource& texts) {
             remote.noteHash != sentNote) {
           continue;
         }
+        const bool deleted = m.has(kFlagLocalDeleted) || evidenceFor(m.localFp);
         m.state = PairState::Paired;
         m.remoteId = remote.id;
         m.baseNote = remote.noteHash;
         m.baseColour = remote.colour;
-        m.set(kFlagLocalDeleted, true);
+        m.set(kFlagLocalDeleted, deleted);
         m.set(kFlagAttempted, false);
         m.set(kFlagSending, false);
+        m.set(kFlagQuoteUnique, false);
         map.dropPayload(m);
-        remoteDone_[r] = 1;
+        if (deleted) remoteDone_[r] = 1;  // else the remote stays open for the restore
         remoteEntry_[r] = static_cast<int>(i);
         ++stats.adopted;
         break;
@@ -807,9 +824,13 @@ void Reconciler::adopt(TextSource& texts) {
       for (size_t r = 0; r < remotes.size(); ++r) {
         if (remoteDone_[r]) continue;
         const int re = remoteEntry_[r];
+        // B-L8: a pair whose clipping is gone without a deletion record (decide() would restore it) and a new
+        // clipping of the very same passage: the new clipping takes the pair, by an exact match only.
+        bool orphan = false;
         if (re >= 0) {
           const PairState st = map.entries[static_cast<size_t>(re)].state;
-          if (st != PairState::RemoteUnplaced && st != PairState::RemoteSkippedFull) continue;
+          orphan = st == PairState::Paired && re != entryIndex && orphanPair(static_cast<size_t>(re), entryIndex);
+          if (!orphan && st != PairState::RemoteUnplaced && st != PairState::RemoteSkippedFull) continue;
         }
         const RemoteRec& remote = remotes[r];
         if (!remote.has(kRemoteHasChapter) || remote.chapter != chapter) continue;
@@ -820,6 +841,7 @@ void Reconciler::adopt(TextSource& texts) {
           strong = true;
           break;
         }
+        if (orphan) continue;
         const bool sameQuote =
             (remote.quoteHash == local.quoteHash && remote.quoteCps == local.quoteCps) ||
             (local.altCps != 0 && remote.quoteHash == local.altHash && remote.quoteCps == local.altCps);
@@ -841,6 +863,34 @@ void Reconciler::adopt(TextSource& texts) {
       if (best >= 0) {
         const RemoteRec& remote = remotes[static_cast<size_t>(best)];
         const int stale = remoteEntry_[static_cast<size_t>(best)];
+        if (stale >= 0 && map.entries[static_cast<size_t>(stale)].state == PairState::Paired) {
+          // B-L8: the pair lives on with the new clipping (its note, colour and bases stay; decide() then
+          // treats it as any pair seen in the list). Before, the pair was restored as a second clipping and
+          // the new clipping was created as a second highlight on BookFusion.
+          MapEntry& pair = map.entries[static_cast<size_t>(stale)];
+          if (entryIndex >= 0) {
+            // A note typed on the new clipping before it was anchored (orphanPair() made sure the two fit).
+            const std::string own = map.noteOf(map.entries[static_cast<size_t>(entryIndex)]);
+            if (!own.empty()) {
+              const std::string& held = map.noteOf(pair);
+              const bool heldDirty = !held.empty() && (pair.baseNote == kUnknown || noteHash(held) != pair.baseNote);
+              map.setNote(pair, heldDirty && held != own ? held + "\n" + own : own);
+            }
+            map.kill(static_cast<size_t>(entryIndex));
+          }
+          pair.localFp = local.fp;
+          pair.missCount = 0;
+          pair.set(kFlagImported, false);
+          pair.set(kFlagLocalDeleted, false);
+          pair.set(kFlagRemovalDeferred, false);
+          localEntry_[l] = stale;
+          localDone_[l] = 1;
+          localNeedsAnchor_[l] = 0;
+          remoteDone_[static_cast<size_t>(best)] = 1;  // nothing to restore
+          ++stats.takenOver;
+          LOG_INF("BFH", "Reconcile: pair %u -> the new clipping of its passage", static_cast<unsigned>(pair.remoteId));
+          continue;
+        }
         if (stale >= 0) map.kill(static_cast<size_t>(stale));
         int index = entryIndex;
         if (index < 0) {
@@ -921,6 +971,26 @@ void Reconciler::adopt(TextSource& texts) {
       break;
     }
   }
+}
+
+// B-L8: the pair at `pairIndex` has lost its clipping without a deletion record (the book file was moved, the
+// record was not written), so decide() would restore it; and the clipping asking (its own entry `ownIndex`,
+// -1 when it has none) can take it over without losing a note: its own entry is not a create that may have
+// reached BookFusion, and the two notes, when both are unsent edits, fit one note.
+bool Reconciler::orphanPair(const size_t pairIndex, const int ownIndex) const {
+  const Map& map = *map_;
+  const MapEntry& pair = map.entries[pairIndex];
+  if (!alive(pair) || pair.localFp == 0 || pair.remoteId == 0 || localIndex(pair.localFp) >= 0) return false;
+  if (pair.has(kFlagLocalDeleted) || evidenceFor(pair.localFp)) return false;  // a deletion: DELETE, then create
+  if (ownIndex < 0) return true;
+  const MapEntry& own = map.entries[static_cast<size_t>(ownIndex)];
+  if (!alive(own) || own.maybeSent() || own.has(kFlagLocalDeleted)) return false;
+  const std::string& mine = map.noteOf(own);
+  if (mine.empty()) return true;
+  if (pair.has(kFlagNoteConflict) || pair.has(kFlagNoteReadOnly) || pair.has(kFlagNoteRejected)) return false;
+  const std::string& held = map.noteOf(pair);
+  const bool heldDirty = !held.empty() && (pair.baseNote == kUnknown || noteHash(held) != pair.baseNote);
+  return !heldDirty || held == mine || held.size() + 1 + mine.size() <= kMaxTextBytes;
 }
 
 bool Reconciler::repoint(const size_t entryIndex, const LocalRec& local, TextSource& texts) {
@@ -1026,8 +1096,9 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
   if (options_.haveList && !editionVerdict()) {
     LOG_INF("BFH", "Reconcile: different copy (verified=%u relocated=%u failed=%u), nothing written", stats.verified,
             stats.relocated, stats.failed);
-    return;
+    return;  // the deletion records were not looked at: evidenceApplied() stays false
   }
+  evidenceApplied_ = true;
   adopt(texts);
 
   const bool complete = options_.haveList && options_.listComplete;
@@ -1068,6 +1139,7 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           pairEntry(e, remotes[static_cast<size_t>(r)], texts);
         } else if (l < 0 && r >= 0) {
           const RemoteRec& remote = remotes[static_cast<size_t>(r)];
+          e.missCount = 0;
           if ((evidence || e.has(kFlagLocalDeleted)) && !remoteEdited(e, remote)) {
             e.set(kFlagLocalDeleted, true);  // the push DELETEs it
           } else if (!remoteDone_[static_cast<size_t>(r)] && places_[static_cast<size_t>(r)].placed) {
@@ -1090,21 +1162,31 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           ++missing;
           absent.push_back(i);
         } else if (complete || evidence) {
+          // Neither the clipping nor, in this list, the highlight. The record makes it a deletion that
+          // waits for its DELETE; one list without the id (an empty or stale reply) does not settle it,
+          // or the next good list would bring the highlight back. Two complete lists without it do, as
+          // for a remote removal. The mark also outlives the record, which this reconcile consumes.
+          if (evidence) e.set(kFlagLocalDeleted, true);
           if (complete) {
-            map.kill(i);
-          } else {
-            e.set(kFlagLocalDeleted, true);
+            if (e.has(kFlagFresh)) {
+              e.set(kFlagFresh, false);  // the first list after a create may lag behind
+            } else {
+              if (e.missCount < UINT8_MAX) ++e.missCount;
+              if (e.missCount >= 2) map.kill(i);
+            }
           }
         }
         break;
       }
       case PairState::Creating:
         if (l < 0) {
-          if (e.maybeSent()) {
-            e.set(kFlagLocalDeleted, true);  // M2: the POST may have landed: adopt it, then DELETE it
-          } else {
+          if (!e.maybeSent()) {
             map.kill(i);
+          } else if (evidence) {
+            e.set(kFlagLocalDeleted, true);  // M2: the POST may have landed: adopt it, then DELETE it
           }
+          // No deletion record: the entry waits as it is. The push adopts the POST if it landed (or sends
+          // it), and the next list restores the clipping; nothing is deleted on a guess.
         }
         break;
       case PairState::LocalOnly:
@@ -1128,12 +1210,37 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
     const bool suspicious = (listCount == 0 && eligible >= 1) || (eligible >= 3 && missing == eligible) ||
                             (missing >= 5 && 2u * missing > eligible);
     MapHeader& h = map.header;
+    // B-M6: the user's answer to the question below: a manual sync after the question was put, with the list
+    // still saying the same.
+    bool confirmed = false;
     if (suspicious) {
       // R3/S6: a suspicious list removes nothing and does not count towards a removal, manual sync or not.
-      stats.suspicious = true;
-      if (h.suspiciousStreak < UINT8_MAX) ++h.suspiciousStreak;
+      // But a list that keeps saying the same may simply be true (the book's only highlight, or all of
+      // them, deleted in a BookFusion app), and then these highlights would stay here for good and a note
+      // typed on one would never be sent. So the lists are counted while they agree (the same number
+      // missing); the kSuspiciousAskLists-th one puts the question once ("deleted there, sync now to
+      // remove: N", as Ask first does), and a manual sync after that, with the list unchanged, applies the
+      // deletions like any other (recovery line first; a note edited here wins and is created again).
+      const bool same = h.suspiciousStreak > 0 && h.suspiciousMissing == missing;
+      h.suspiciousStreak = same ? static_cast<uint8_t>(h.suspiciousStreak < UINT8_MAX ? h.suspiciousStreak + 1 : UINT8_MAX)
+                                : uint8_t{1};
       h.suspiciousMissing = missing;
-      LOG_INF("BFH", "Reconcile: suspicious list (mapped=%u missing=%u), nothing removed", eligible, missing);
+      confirmed = options_.manual && h.suspiciousStreak > kSuspiciousAskLists;
+      if (confirmed) {
+        candidates = absent;
+        h.suspiciousStreak = 0;
+        h.suspiciousMissing = 0;
+        LOG_INF("BFH", "Reconcile: the same list again and a manual sync (mapped=%u missing=%u): removals applied",
+                eligible, missing);
+      } else {
+        stats.suspicious = true;
+        if (h.suspiciousStreak == kSuspiciousAskLists) {
+          for (const size_t i : absent) map.entries[i].set(kFlagRemovalDeferred, true);
+          stats.deferred = static_cast<uint16_t>(stats.deferred + absent.size());
+        }
+        LOG_INF("BFH", "Reconcile: suspicious list %u (mapped=%u missing=%u), nothing removed", h.suspiciousStreak,
+                eligible, missing);
+      }
     } else {
       h.suspiciousStreak = 0;
       h.suspiciousMissing = 0;
@@ -1142,6 +1249,8 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
         if (e.missCount < UINT8_MAX) ++e.missCount;
         if (e.missCount >= 2) candidates.push_back(i);
       }
+    }
+    if (!suspicious || confirmed) {
       for (const size_t i : candidates) {
         MapEntry& e = map.entries[i];
         const int l = localIndex(e.localFp);
@@ -1157,6 +1266,8 @@ void Reconciler::decide(const ChapterMap& chapters, TextSource& texts) {
           e.set(kFlagSending, false);
           e.set(kFlagAwaitList, false);
           e.set(kFlagNoteSent, false);
+          e.set(kFlagNoteRejected, false);
+          e.set(kFlagNoteConflict, false);  // the note it clashed with went with the highlight
           continue;
         }
         if (options_.askFirst && !options_.manual) {

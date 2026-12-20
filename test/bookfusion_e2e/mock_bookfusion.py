@@ -35,6 +35,7 @@ matches are answered by a small in-memory store, empty unless routes.json seeds 
                           "note": "...", "color": "#ffff33", "added_at": "...", "updated_at": "..."}]},
   "highlight_faults": {"search_status": 500,          # answer every search with this status
                        "total_count": 99,             # total-count header instead of the real count
+                       "no_total_count": true,        # no total-count header at all
                        "create_status": 422,          # answer every create with this status
                        "drop_reply_after_commit": true},  # store a create, then drop the connection
   "highlight_dump": "highlights.json",                # store written here (next to the log) after each change
@@ -115,6 +116,8 @@ def highlight_answer(method, path, headers, parsed):
             book = str(parsed.get("book_id")) if isinstance(parsed, dict) else ""
             items = [dict(i) for i in State.highlights.get(book, [])]
             total = faults.get("total_count", len(items))
+            if faults.get("no_total_count"):
+                return ("hl_search", 200, items, {"current-page": "1"})
             return ("hl_search", 200, items, {"total-count": str(total), "current-page": "1"})
         if method == "POST" and path == HL_PREFIX:
             if faults.get("create_status"):
