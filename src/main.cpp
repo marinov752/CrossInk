@@ -919,9 +919,17 @@ bool executeX4ProHomeButtonAction(const uint8_t action,
       break;
   }
 
+#if CROSSINK_BOOKFUSION
+  // The BookFusion shortcut values live above SHORT_PWRBTN_COUNT.
+  if (action >= CrossPointSettings::SHORT_PWRBTN_COUNT &&
+      !bookfusion::isShortcutAction(static_cast<CrossPointSettings::SHORT_PWRBTN>(action))) {
+    return false;
+  }
+#else
   if (action >= CrossPointSettings::SHORT_PWRBTN_COUNT) {
     return false;
   }
+#endif
 
   const auto powerAction = static_cast<CrossPointSettings::SHORT_PWRBTN>(action);
   if (powerAction == CrossPointSettings::SHORT_PWRBTN::SYNC_PROGRESS) {

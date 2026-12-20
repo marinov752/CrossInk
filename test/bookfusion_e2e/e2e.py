@@ -107,6 +107,17 @@ def store(base):
     return b.read_sd_json(base, "/.crosspoint/bookfusion.json") or {}
 
 
+def device_settings(base):
+    return b.read_sd_json(base, "/.crosspoint/crossink-settings.json") or {}
+
+
+# The two BookFusion shortcut actions as CrossPointSettings saves them now, and as the first fork firmware saved
+# them (41/42, moved on load while the settings file has no "bookFusionShortcutIds" marker).
+SYNC_NOW, SYNC_SLEEP = 240, 241
+OLD_SYNC_NOW, OLD_SYNC_SLEEP = 41, 42
+SHORTCUT_IDS_KEY, SHORTCUT_IDS = "bookFusionShortcutIds", 2
+
+
 def pending_ids(base):
     doc = b.read_sd_json(base, "/.crosspoint/bookfusion/pending.json")
     return [str(i) for i in (doc or {}).get("ids", [])]
@@ -423,7 +434,8 @@ def s07_open_sync_modes(ctx):
 def s08_close_manual(ctx):
     target = ctx["target"]
     res = Result("s08", "closeSync=Manual: no request on exit, pending kept; BOOKFUSION_SYNC button sends it")
-    settings = {"shortPwrBtn": 41, "longPwrBtn": 0}
+    # A settings file of the first fork firmware: "sync now" saved as 41, no marker.
+    settings = {"shortPwrBtn": OLD_SYNC_NOW, "longPwrBtn": 0}
     base = b.make_sd("s08a-close-manual", open_book=True, store=b.store_json(close_sync=1), settings=settings)
     r = routes(get_route(b.remote_position(target, T_REMOTE), store="b101"), post_route(store="b101"))
     code, log, reqs, _ = b.run_sim(base, r, ["3000:DOWN", "4500:BACK", "12000:QUIT"], shots=[(10000, "home")])
@@ -447,8 +459,14 @@ def s08_close_manual(ctx):
     res.ok("pending" not in st and pending_ids(base2) == [], "pending cleared after the button sync", json.dumps(st))
     res.ok(store(base2).get("lastStatus") == "BookFusion: synced", "status 'BookFusion: synced'",
            store(base2).get("lastStatus"))
+    saved = device_settings(base2)
+    res.ok(saved.get("shortPwrBtn") == SYNC_NOW and saved.get(SHORTCUT_IDS_KEY) == SHORTCUT_IDS,
+           "the old saved value 41 was moved to 240 and the settings file marked",
+           "shortPwrBtn=%s %s=%s" % (saved.get("shortPwrBtn"), SHORTCUT_IDS_KEY, saved.get(SHORTCUT_IDS_KEY)))
+    res.ok(saved.get("longPwrBtn") == 0, "the other shortcut is unchanged", str(saved.get("longPwrBtn")))
 
-    # Short power press inside the reader = capture + push + pull (manual).
+    # Short power press inside the reader = capture + push + pull (manual). A current settings file (240, marked).
+    settings = {"shortPwrBtn": SYNC_NOW, "longPwrBtn": 0, SHORTCUT_IDS_KEY: SHORTCUT_IDS}
     base3 = b.make_sd("s08c-sync-button-reader", open_book=True, store=b.store_json(close_sync=1), settings=settings)
     code, log, reqs, _ = b.run_sim(base3, r, ["3000:DOWN", "4500:POWER", "9000:QUIT"],
                                    shots=[(4700, "reader-syncing"), (5500, "reader-synced")])
@@ -459,6 +477,24 @@ def s08_close_manual(ctx):
            "button in the reader: open GET, then guard GET + POST of the current page", str(req_summary(reqs)))
     res.ok(store(base3).get("lastStatus") == "BookFusion: synced", "reader status 'BookFusion: synced'",
            store(base3).get("lastStatus"))
+    saved = device_settings(base3)
+    res.ok(saved.get("shortPwrBtn") in (None, SYNC_NOW), "a current settings file keeps 240",
+           str(saved.get("shortPwrBtn")))
+
+    # A marked settings file holding 41: that is not a BookFusion action (upstream's next shortcut action will
+    # use the number), so it is not moved and the press on Home is no "sync now": nothing is delivered. (The value
+    # is unknown to this firmware and falls back to the default; the press may open the book, which pulls.)
+    base4 = b.clone_sd(base, "s08d-marked-41-is-not-bookfusion", open_book=False)
+    b.write_json(os.path.join(base4, "sd", ".crosspoint", "crossink-settings.json"),
+                 {"shortPwrBtn": OLD_SYNC_NOW, "longPwrBtn": 0, SHORTCUT_IDS_KEY: SHORTCUT_IDS})
+    code, log, reqs, _ = b.run_sim(base4, r, ["3000:POWER", "8000:QUIT"])
+    common_checks(res, log, reqs, code)
+    res.ok("POST" not in [x["method"] for x in reqs], "41 in a marked settings file is not 'sync now': no POST",
+           str(req_summary(reqs)))
+    res.ok(pending_ids(base4) == ["101"], "the pending push is still waiting", str(pending_ids(base4)))
+    saved = device_settings(base4)
+    res.ok(saved.get("shortPwrBtn") not in (SYNC_NOW, SYNC_SLEEP), "41 was not turned into a BookFusion action",
+           str(saved.get("shortPwrBtn")))
     return res
 
 
@@ -583,7 +619,7 @@ def s11_sync_sleep(ctx):
     target = ctx["target"]
     res = Result("s11", "BOOKFUSION_SYNC_SLEEP on power long press -> push, then sleep (even with closeSync=Manual)")
     base = b.make_sd("s11-sync-sleep", open_book=True, store=b.store_json(close_sync=1),
-                     settings={"shortPwrBtn": 0, "longPwrBtn": 42})
+                     settings={"shortPwrBtn": 0, "longPwrBtn": OLD_SYNC_SLEEP})
     r = routes(get_route(b.remote_position(target, T_REMOTE), store="b101"), post_route(store="b101"))
     code, log, reqs, _ = b.run_sim(base, r, ["3000:DOWN", "5000:POWER:1000", "12000:CONFIRM"],
                                    shots=[(4500, "before")], after_wake=["4000:QUIT"],
@@ -603,6 +639,10 @@ def s11_sync_sleep(ctx):
            json.dumps(st))
     res.ok(store(base).get("lastStatus") == "BookFusion: synced", "status line 'BookFusion: synced'",
            store(base).get("lastStatus"))
+    saved = device_settings(base)
+    res.ok(saved.get("longPwrBtn") == SYNC_SLEEP and saved.get(SHORTCUT_IDS_KEY) == SHORTCUT_IDS,
+           "the old saved value 42 was moved to 241 and the settings file marked",
+           "longPwrBtn=%s %s=%s" % (saved.get("longPwrBtn"), SHORTCUT_IDS_KEY, saved.get(SHORTCUT_IDS_KEY)))
     return res
 
 

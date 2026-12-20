@@ -47,6 +47,7 @@ add_executable(BookFusionSyncTest
   BookFusionSidecarTest.cpp
   BookFusionPageSearchTest.cpp
   BookFusionTrustTest.cpp
+  BookFusionHousekeepingTest.cpp
   ${BF_LIB}/BookFusionApi.cpp
   ${BF_LIB}/BookFusionBookState.cpp
   ${BF_LIB}/BookFusionJson.cpp
@@ -88,4 +89,11 @@ if(Python3_Interpreter_FOUND)
   # Guard: the certificate authorities pinned for www.bookfusion.com are the reviewed roots (openssl CLI, no network).
   add_test(NAME BookFusionTrustPins
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/trust_pins_check.py ${REPO_ROOT})
+endif()
+
+# Release and merge housekeeping (review 2026-12-20, task 11): the release
+# workflow, the update address of BookFusion builds, the release numbering.
+if(Python3_Interpreter_FOUND)
+  add_test(NAME BookFusionHousekeeping
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/housekeeping_check.py ${REPO_ROOT})
 endif()

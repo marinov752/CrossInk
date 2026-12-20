@@ -1,15 +1,6 @@
 #pragma once
 
-// CrossInk fork: lib/TrustedTime cannot include src/bookfusion/BookFusionConfig.h,
-// so the same device test is repeated here (keep the two in step, as
-// lib/Epub/Epub/BookFusionLayoutConfig.h does).
-#ifndef CROSSINK_BOOKFUSION
-// Test the values: BoardConfig.h defines FREEINK_DEVICE_X4PRO as 0 on other
-// devices, so defined() alone would differ between translation units.
-#if (defined(FREEINK_DEVICE_X4PRO) && FREEINK_DEVICE_X4PRO) || \
-    (defined(SIMULATOR_DEVICE_X4_PRO) && SIMULATOR_DEVICE_X4_PRO)
-#define CROSSINK_BOOKFUSION 1
-#else
-#define CROSSINK_BOOKFUSION 0
-#endif
-#endif
+// CrossInk fork: CROSSINK_BOOKFUSION for lib/TrustedTime, which cannot include
+// src/bookfusion/BookFusionConfig.h. The one definition is
+// include/BookFusionGate.h.
+#include "../../include/BookFusionGate.h"

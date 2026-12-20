@@ -37,7 +37,9 @@ matches are answered by a small in-memory store, empty unless routes.json seeds 
                        "total_count": 99,             # total-count header instead of the real count
                        "no_total_count": true,        # no total-count header at all
                        "create_status": 422,          # answer every create with this status
-                       "drop_reply_after_commit": true},  # store a create, then drop the connection
+                       "drop_reply_after_commit": true,   # store a create, then drop the connection
+                       "search_cut_after": 30,        # send only this many bytes of a search body, then close
+                       "search_pad_bytes": 7000000},  # append this many spaces to a search body (still JSON)
   "highlight_dump": "highlights.json",                # store written here (next to the log) after each change
   "highlight_next_id": 900001                         # id of the next create (a later run continues a dump)
   POST /api/user/highlights/search {"book_id": N}  -> 200, top-level array, header total-count
@@ -259,7 +261,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     pass
                 return
             payload = (data if isinstance(data, str) else json.dumps(data)).encode("utf-8")
+            cut = None
+            if rid == "hl_search" and status == 200:
+                payload += b" " * int(State.hl_faults.get("search_pad_bytes") or 0)
+                cut = State.hl_faults.get("search_cut_after")
             entry["status"] = status
+            if cut is not None:
+                entry["body_cut_after"] = int(cut)
             log_request(entry)
             self.send_response(status)
             headers = {"Content-Type": "application/json; charset=utf-8"}
@@ -268,6 +276,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
+            if cut is not None:
+                # The headers promise the whole body; the connection ends after its first bytes.
+                self.wfile.write(payload[:int(cut)])
+                self.wfile.flush()
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(2)
+                except OSError:
+                    pass
+                return
             if payload:
                 self.wfile.write(payload)
             self.wfile.flush()

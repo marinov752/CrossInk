@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <BfhlList.h>
 #include <BfhlMap.h>
+#include <BfhlPushLog.h>
 #include <BfhlText.h>
 #include <BookFusionBookState.h>
 #include <BookFusionEpubSource.h>
@@ -973,10 +974,8 @@ void applyNet(NetJob& job) {
     // "list_too_large": more than hl::kMaxRemote highlights, or a reply over kMaxListBytes (BookFusion has
     // no second page, so this is where it ends: the book's highlights are not created or deleted from here).
     const bool tooLarge = entry.listTooLarge || (entry.push && entry.work.list.truncated);
-    char decision[96];
-    snprintf(decision, sizeof(decision), "hl:push c%u a%u p%u d%u s%u x%u f%u w%u%s", counts.created, counts.adopted,
-             counts.patched, counts.deleted, counts.skipped, counts.rejected, counts.failed, counts.pending,
-             tooLarge ? " list_too_large" : (entry.push && !entry.work.listComplete ? " partial" : ""));
+    char decision[hl::kPushDecisionSize];
+    hl::formatPushDecision(decision, sizeof(decision), counts, entry.push && !entry.work.listComplete, tooLarge);
     const char* listOnly = entry.listSaved ? "hl:list" : (tooLarge ? "hl:list_too_large" : "hl:no_list");
     logLine(entry.bookId, entry.searchStatus, entry.push ? decision : listOnly);
     if (!entry.keepList || !entry.listSaved) Storage.remove(io::statePath(entry.bookId, "lst").c_str());

@@ -12,10 +12,14 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "bookfusion/BookFusionConfig.h"
 #include "bookfusion/BookFusionTls.h"
 #include "network/ProtectedPaths.h"
 #include "network/WifiPowerSaveGuard.h"
 #include "util/TaskWatchdog.h"
+#if CROSSINK_BOOKFUSION
+#include "bookfusion/BookFusionFileRequestStatus.h"
+#endif
 
 namespace {
 constexpr size_t MAX_TOKEN_FILE_SIZE = 2 * 1024;
@@ -323,14 +327,38 @@ int requestToFile(freeink::SecureHttpClient* session, const std::string& url, co
     return -1;
   }
   const uint32_t started = millis();
+#if CROSSINK_BOOKFUSION
+  // CrossInk BookFusion fork: a distinct negative result per failure cause, logged with the time and the
+  // bytes written (bookfusion/BookFusionFileRequestStatus.h). Callers that only test for 2xx see no change.
+  bookfusion::filestatus::Outcome outcome;
+  const auto abort = [&] {
+    resetTaskWatchdogIfSubscribed();
+    const bool stop = static_cast<uint32_t>(millis() - started) >= 60000 || (shouldAbort && shouldAbort());
+    outcome.aborted = outcome.aborted || stop;
+    return stop;
+  };
+  const auto failed = [&](const size_t bytes) {
+    const int result = bookfusion::filestatus::classify(outcome);
+    LOG_ERR("PHTP", "API request (to file) failed: %s (%d) status=%d complete=%d after %lu ms, %u bytes %s",
+            bookfusion::filestatus::name(result), result, outcome.status, outcome.complete,
+            static_cast<unsigned long>(millis() - started), static_cast<unsigned>(bytes), url.c_str());
+    return result;
+  };
+#else
   const auto abort = [&] {
     resetTaskWatchdogIfSubscribed();
     return static_cast<uint32_t>(millis() - started) >= 60000 || (shouldAbort && shouldAbort());
   };
+#endif
   WifiPowerSaveGuard psGuard;
   freeink::SecureHttpClient tmp;
   freeink::SecureHttpClient* httpPtr = openClient(session, tmp, escapedUrl, headers, timeoutMs, abort);
+#if CROSSINK_BOOKFUSION
+  if (!httpPtr) return failed(0);
+  outcome.connected = true;
+#else
   if (!httpPtr) return -1;
+#endif
   freeink::SecureHttpClient& http = *httpPtr;
 
   int status = -1;
@@ -338,11 +366,19 @@ int requestToFile(freeink::SecureHttpClient* session, const std::string& url, co
   size_t written = 0;
   {
     HalFile file;
+#if CROSSINK_BOOKFUSION
+    if (!Storage.openFileForWrite("PHTP", destPath, file)) return failed(0);
+    outcome.fileOpened = true;
+#else
     if (!Storage.openFileForWrite("PHTP", destPath, file)) return -1;
+#endif
     status = http.sendRequest(
         method.c_str(), reinterpret_cast<const uint8_t*>(body.data()), body.size(),
         [&](const uint8_t* data, size_t len) {
           if (len > maxResponse - written) {
+#if CROSSINK_BOOKFUSION
+            outcome.oversize = true;
+#endif
             writeOk = false;
             return false;
           }
@@ -357,12 +393,23 @@ int requestToFile(freeink::SecureHttpClient* session, const std::string& url, co
     writeOk = file.close() && writeOk;
     // Closed before publishing or removing the destination.
   }
+#if CROSSINK_BOOKFUSION
+  outcome.sdWriteFailed = !writeOk && !outcome.oversize;
+  outcome.status = status;
+  outcome.complete = http.responseComplete();
+  if (!writeOk || status < 0 || !outcome.complete) {
+    const int result = failed(written);
+    Storage.remove(destPath);
+    return result;
+  }
+#else
   if (!writeOk || status < 0 || !http.responseComplete()) {
     LOG_ERR("PHTP", "API request (to file) failed: status=%d writeOk=%d complete=%d %s", status, writeOk,
             http.responseComplete(), url.c_str());
     Storage.remove(destPath);
     return -1;
   }
+#endif
   return status;
 }
 

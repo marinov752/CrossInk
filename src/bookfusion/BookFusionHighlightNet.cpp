@@ -67,8 +67,9 @@ bool stopRequested(void* context) {
   return stop && stop();
 }
 
-// POST highlights/search {"book_id":N} streamed to the book's list file. Returns the HTTP status, -1 on a
-// transport failure, net::kLowMemory or net::kNotSent.
+// POST highlights/search {"book_id":N} streamed to the book's list file. Returns the HTTP status, a negative
+// bookfusion::filestatus value when the request failed (-1 transport, -11 connect, -12 SD write, -13 oversize,
+// -14 incomplete, -15 aborted or out of time), net::kLowMemory or net::kNotSent.
 int searchToFile(NetBook& book, freeink::SecureHttpClient* session, const std::string& token, const net::AbortFn& stop,
                  const uint32_t deadlineMs) {
   book.totalCount = -1;

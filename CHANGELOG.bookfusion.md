@@ -332,3 +332,23 @@ Changes of the native BookFusion sync feature in this CrossInk fork (Xteink X4 P
 - When BookFusion refuses a position sent automatically because the book is no longer in the library (or for another
   reason), the Last sync line now says so. "Sync now" reports a deleted book as "book not in your library" instead of
   "did not accept the position".
+- An X4 Pro firmware built on a PC (`pio run -e x4-pro`) now also looks for updates in this fork. Before, only the
+  firmware made by the release workflow did; a local build would have offered upstream CrossInk updates, which
+  remove BookFusion sync.
+- Releases: the release workflow only runs from the `bookfusion` branch, gives the build no access token, uses
+  actions pinned by commit, and refuses a version that is not above the latest release (so "latest" cannot move
+  backwards after a deleted tag or a run from an old state).
+- The book layout cache of this fork now has its own marker instead of its own version number, so it can no longer
+  be confused with a cache written by upstream CrossInk after the next CrossInk merge. The layout cache is rebuilt
+  once after this update (each chapter shows "Indexing" once); reading positions, clippings and highlights are not
+  affected.
+- The "BookFusion: sync now" and "BookFusion: sync & sleep" shortcuts keep working after the next CrossInk merge.
+  They were saved in the settings as the numbers CrossInk gives its own next two shortcut actions; they now use
+  reserved numbers. Shortcuts you already set are moved over once when the settings are loaded.
+- The support information export shows the version of a release of this fork (for example 2.0.0.1) instead of
+  "unknown".
+- The highlight line in `sync.log` (`hl:push ...`) is no longer cut short when the counts are large.
+- `sync.log` now tells why a highlight list request failed instead of a bare `http=-1`: `-11` no connection, `-12`
+  the SD card refused the file, `-13` the list is over the size limit, `-14` the connection ended before the whole
+  list arrived, `-15` stopped (sleep, cancel or out of time); `-1` stays for other connection errors. The firmware
+  log adds the time taken and the bytes received.
