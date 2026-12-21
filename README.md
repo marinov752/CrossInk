@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Personal project, use at your own risk.** I built this fork for my own needs and tested it only on my own X4 Pro. It was vibe-coded (written with AI help). It comes with no warranty and I am not responsible for any damage, lost data or bricked devices. If you install it, you do so at your own risk.
+
 > **CrossInk with BookFusion sync for the Xteink X4 Pro.** This fork of [CrossInk](https://github.com/uxjulia/CrossInk) syncs reading positions, highlights and notes with your [BookFusion](https://www.bookfusion.com/) library, automatically when a book opens or closes and when the reader wakes or sleeps. Nothing else changes, and only the X4 Pro build has it.
 >
 > - **Install:** download `firmware-x4-pro-v….bin` from the [latest release](../../releases/latest), copy it to the SD card and use Settings > System > SD Card Firmware Update. X4 Pro only.
